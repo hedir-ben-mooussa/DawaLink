@@ -1,0 +1,90 @@
+from pathlib import Path
+
+import pymupdf
+import pytest
+
+from chunking import build_splitter, chunk_document
+from pdf_loader import extract_pdf, table_to_markdown
+
+TABLE = [["Poids", "Dose"], ["20 kg", "300 mg"], ["40 kg", "600 mg"]]
+
+
+def _draw_table(page: pymupdf.Page, x0: float, y0: float, rows: list[list[str]]) -> None:
+    col_w, row_h = 150, 24
+    n_rows, n_cols = len(rows), len(rows[0])
+    for r in range(n_rows + 1):
+        page.draw_line((x0, y0 + r * row_h), (x0 + n_cols * col_w, y0 + r * row_h))
+    for c in range(n_cols + 1):
+        page.draw_line((x0 + c * col_w, y0), (x0 + c * col_w, y0 + n_rows * row_h))
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            page.insert_text((x0 + c * col_w + 6, y0 + r * row_h + 16), cell, fontsize=11)
+
+
+@pytest.fixture
+def sample_pdf(tmp_path: Path) -> Path:
+    doc = pymupdf.open()
+    page1 = doc.new_page()
+    page1.insert_text((72, 72), "4.2. Posologie et mode d'administration", fontsize=12)
+    page1.insert_text((72, 96), "Adulte : 1 comprimé toutes les 6 heures.", fontsize=11)
+    _draw_table(page1, 72, 130, TABLE)
+    page1.insert_text((72, 260), "Ne pas dépasser 3 g par jour.", fontsize=11)
+    page2 = doc.new_page()
+    page2.insert_text((72, 72), "4.3. Contre-indications", fontsize=12)
+    page2.insert_text((72, 96), "Insuffisance hépatique sévère.", fontsize=11)
+    path = tmp_path / "paracetamol_rcp.pdf"
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_extract_pdf_returns_page_items_in_order(sample_pdf: Path):
+    pages = extract_pdf(sample_pdf)
+
+    assert len(pages) == 2
+    for items in pages:
+        assert items
+        for kind, content in items:
+            assert kind in {"text", "table"}
+            assert isinstance(content, str) and content
+    assert [kind for kind, _ in pages[0]] == ["text", "table", "text"]
+    assert pages[0][0][1].startswith("4.2. Posologie")
+    assert "3 g par jour" in pages[0][2][1]
+    assert pages[1] == [("text", "4.3. Contre-indications\nInsuffisance hépatique sévère.")]
+
+
+def test_table_is_markdown_and_not_repeated_in_text(sample_pdf: Path):
+    page1 = extract_pdf(sample_pdf)[0]
+    tables = [content for kind, content in page1 if kind == "table"]
+
+    assert tables == ["| Poids | Dose |\n|---|---|\n| 20 kg | 300 mg |\n| 40 kg | 600 mg |"]
+    page_text = "\n".join(content for kind, content in page1 if kind == "text")
+    assert "300 mg" not in page_text and "Poids" not in page_text
+
+
+def test_table_cells_are_cleaned():
+    rows = [["Dose", None, "Note"], ["1 g\npar prise", "", "a|b"], ["2 g", "max", None]]
+    assert table_to_markdown(rows) == (
+        "| Dose |  | Note |\n|---|---|---|\n| 1 g par prise |  | a\\|b |\n| 2 g | max |  |"
+    )
+
+
+def test_empty_rows_and_columns_are_dropped():
+    rows = [["Poids", "", "Dose"], [None, None, None], ["20 kg", None, "300 mg"]]
+    assert table_to_markdown(rows) == "| Poids | Dose |\n|---|---|\n| 20 kg | 300 mg |"
+
+
+def test_empty_table_gives_empty_string():
+    assert table_to_markdown([[None, ""], []]) == ""
+
+
+def test_extract_then_chunk_keeps_rubrique(sample_pdf: Path):
+    pages = extract_pdf(sample_pdf)
+    chunks = chunk_document(pages, sample_pdf.name, build_splitter(200, 20), max_len=200)
+
+    first = chunks[0]
+    assert first["rubrique_num"] == "4.2" and first["page"] == 1
+    assert first["medicament"] == "paracetamol" and first["category"] == "rcp"
+    table = next(c for c in chunks if c["is_table"])
+    assert table["rubrique_num"] == "4.2" and table["page"] == 1
+    assert chunks[-1]["rubrique_num"] == "4.3" and chunks[-1]["page"] == 2
