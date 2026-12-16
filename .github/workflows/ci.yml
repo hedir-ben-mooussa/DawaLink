@@ -13,6 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install qdrant-client langchain-text-splitters python-dotenv pytest pytest-asyncio ruff
+          cache: pip
+          cache-dependency-path: requirements.txt
+      # torch CPU d'abord : sinon sentence-transformers tire la version CUDA (plusieurs Go)
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
       - run: ruff check .
       - run: pytest -q
