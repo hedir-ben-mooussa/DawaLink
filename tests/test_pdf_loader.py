@@ -4,7 +4,7 @@ import pymupdf
 import pytest
 
 from chunking import build_splitter, chunk_document
-from pdf_loader import extract_pdf, table_to_markdown
+from pdf_loader import extract_pdf, is_layout_frame, table_to_markdown
 
 TABLE = [["Poids", "Dose"], ["20 kg", "300 mg"], ["40 kg", "600 mg"]]
 
@@ -88,3 +88,62 @@ def test_extract_then_chunk_keeps_rubrique(sample_pdf: Path):
     table = next(c for c in chunks if c["is_table"])
     assert table["rubrique_num"] == "4.2" and table["page"] == 1
     assert chunks[-1]["rubrique_num"] == "4.3" and chunks[-1]["page"] == 2
+
+
+@pytest.fixture
+def framed_pdf(tmp_path: Path) -> Path:
+    """Page imprimée depuis la BDPM : un cadre (1 ligne, 3 colonnes) entoure tout le texte."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    frame = pymupdf.Rect(28, 47, 567, 794)
+    page.draw_rect(frame)
+    page.draw_line((40, 47), (40, 794))
+    page.draw_line((555, 47), (555, 794))
+    page.insert_text((72, 80), "4.2. Posologie et mode d'administration", fontsize=12)
+    page.insert_text((72, 104), "Adulte : 1 comprimé toutes les 6 heures.", fontsize=11)
+    page.insert_text((72, 140), "4.3. Contre-indications", fontsize=12)
+    page.insert_text((72, 164), "Insuffisance hépatique sévère.", fontsize=11)
+    path = tmp_path / "paracetamol_rcp.pdf"
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_page_frame_is_not_a_table(framed_pdf: Path):
+    (items,) = extract_pdf(framed_pdf)
+
+    assert [kind for kind, _ in items] == ["text"]
+    text = items[0][1]
+    assert "4.2. Posologie et mode d'administration" in text
+    assert "4.3. Contre-indications" in text
+
+
+def test_one_row_table_is_not_a_table(tmp_path: Path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    _draw_table(page, 72, 130, [["Dose maximale", "4 g par jour"]])
+    path = tmp_path / "x_rcp.pdf"
+    doc.save(path)
+    doc.close()
+
+    (items,) = extract_pdf(path)
+    assert all(kind == "text" for kind, _ in items)
+    assert "4 g par jour" in "\n".join(content for _, content in items)
+
+
+PAGE = pymupdf.Rect(0, 0, 595, 842)
+
+
+def test_is_layout_frame_rules():
+    big = pymupdf.Rect(28, 47, 567, 794)
+    inner = pymupdf.Rect(55, 80, 540, 600)
+    small = pymupdf.Rect(72, 130, 372, 202)
+    # cadre BDPM vu par PyMuPDF 1.28 : 1 ligne, 3 colonnes dont une seule remplie
+    assert is_layout_frame([["", "Toute la page…", ""]], big, PAGE, [])
+    # plusieurs lignes mais une seule colonne remplie
+    assert is_layout_frame([["a", ""], ["b", None]], small, PAGE, [])
+    # grand cadre qui contient un vrai tableau
+    assert is_layout_frame([["a", "b"], ["c", "d"]], big, PAGE, [inner])
+    # vrais tableaux : petit, ou grand tableau de posologie d'une page entière
+    assert not is_layout_frame(TABLE, small, PAGE, [])
+    assert not is_layout_frame(TABLE, big, PAGE, [])
