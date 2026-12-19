@@ -84,3 +84,33 @@ arrivaient dans les chunks.
 
 Chaque correctif a ses tests dans `tests/test_pdf_loader.py` et `tests/test_chunking.py`,
 avec de vraies lignes tirées des PDF (adresses, sommaire, liste amoxicilline).
+
+## Ingestion
+
+Ingestion complète dans Qdrant (v1.12.4, `docker compose up -d qdrant`) avec `scripts/ingest.py --recreate`,
+une collection après l'autre. Embeddings `BAAI/bge-m3` sur CPU (dimension 1024, distance Cosine),
+Python 3.12.
+
+| Collection | Réglage (chunk-size / overlap) | Points | Durée |
+| --- | --- | ---: | ---: |
+| dawalink_notices | 512 / 64 | 382 | 581 s (9 min 41 s) |
+| dawalink_notices_256 | 256 / 32 | 505 | 408 s (6 min 48 s) |
+| dawalink_notices_1024 | 1024 / 128 | 337 | 689 s (11 min 29 s) |
+
+- Corpus : 9 PDF sur 10. **ibuprofene_notice.pdf est exclue** tant que la vraie notice n'a pas
+  remplacé la copie du RCP (voir « Anomalies restantes »). Les 9 autres PDF ont été copiés dans un
+  dossier temporaire hors du dépôt et passés avec `--raw-dir`.
+- Pour chaque collection, le nombre de points est égal au total du dry-run. Chaque point a le payload
+  complet, et `doc_id`, `medicament` et `category` sont en minuscules, y compris pour les fichiers
+  nommés en majuscules (`AMOXICILLINE_Notice.pdf` → `amoxicilline_notice`).
+- Idempotence : relancer `--pdf paracetamol_rcp.pdf` sans `--recreate` sur `dawalink_notices`
+  laisse le total à 382 points (46 pour ce document).
+- Contrôle de recherche (512/64, filtre `medicament = ibuprofene`) : « L'ibuprofène est-il autorisé
+  pendant la grossesse ? » renvoie la rubrique 4.6 du RCP en premier (score 0,688).
+
+Quand la vraie notice de l'ibuprofène sera dans `data/raw/`, l'ajouter à chaque collection
+(sans `--recreate`) :
+
+```bash
+python scripts/ingest.py --collection <nom> --chunk-size <N> --chunk-overlap <O> --pdf ibuprofene_notice.pdf
+```
