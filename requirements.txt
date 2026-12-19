@@ -1,6 +1,6 @@
 qdrant-client>=1.12
 sentence-transformers>=3.0
-pymupdf>=1.24
+pymupdf>=1.24,<3
 langchain-text-splitters>=0.3
 python-dotenv>=1.0
 pytest>=8.0
