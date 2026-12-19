@@ -16,78 +16,71 @@ is_table, content, chunk_id, chunk_index, ingested_at
 
 ## Résultats sur notre corpus
 
-Mesures faites avec `python scripts/preview_chunks.py data/raw/<fichier>.pdf`
-(tokenizer `BAAI/bge-m3`, 512 / 64).
+Mesures faites avec le tokenizer `BAAI/bge-m3` (512 / 64), Python 3.12, pymupdf 2.2.
+« Texte gardé » = part des mots du texte brut du PDF (`page.get_text()`) qu'on retrouve
+dans les chunks (comptée en multiensemble, pour que le chevauchement ne gonfle pas le score).
 
-| PDF | Pages | Chunks | Tableaux | Taille min / moy / max (tokens) |
-| --- | ---: | ---: | ---: | --- |
-| amoxicilline_notice.pdf | 13 | 12 | 3 | 24 / 160 / 458 |
-| amoxicilline_rcp.pdf | 21 | 26 | 21 | 23 / 265 / 511 |
-| ibuprofene_notice.pdf | 21 | 17 | 6 | 9 / 179 / 497 |
-| ibuprofene_rcp.pdf | 21 | 17 | 6 | 9 / 179 / 497 |
-| metformine_notice.pdf | 11 | 5 | 1 | 26 / 165 / 325 |
-| metformine_rcp.pdf | 16 | 17 | 5 | 9 / 146 / 491 |
-| omeprazole_notice.pdf | 15 | 6 | 1 | 24 / 161 / 390 |
-| omeprazole_rcp.pdf | 23 | 21 | 12 | 9 / 220 / 491 |
-| paracetamol_notice.pdf | 11 | 6 | 4 | 93 / 302 / 504 |
-| paracetamol_rcp.pdf | 12 | 17 | 7 | 9 / 143 / 489 |
-| **Total** | **164** | **144** | **66** | — |
+| PDF | Pages | Texte gardé avant | Chunks avant | Texte gardé après | Chunks après | Tableaux | Taille min / moy / max (tokens) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| amoxicilline_notice.pdf | 13 | 32,8 % | 12 | 100,0 % | 23 | 0 | 27 / 267 / 512 |
+| amoxicilline_rcp.pdf | 21 | 63,1 % | 26 | 99,9 % | 60 | 7 | 9 / 152 / 505 |
+| ibuprofene_notice.pdf | 21 | 28,7 % | 17 | 100,0 % | 57 | 0 | 9 / 187 / 512 |
+| ibuprofene_rcp.pdf | 21 | 28,7 % | 17 | 100,0 % | 57 | 0 | 9 / 187 / 512 |
+| metformine_notice.pdf | 11 | 13,7 % | 5 | 100,0 % | 20 | 0 | 63 / 301 / 510 |
+| metformine_rcp.pdf | 16 | 29,6 % | 17 | 100,0 % | 51 | 1 | 9 / 161 / 510 |
+| omeprazole_notice.pdf | 15 | 12,2 % | 6 | 100,0 % | 30 | 0 | 26 / 261 / 508 |
+| omeprazole_rcp.pdf | 23 | 27,3 % | 21 | 100,0 % | 74 | 10 | 7 / 185 / 509 |
+| paracetamol_notice.pdf | 11 | 35,8 % | 6 | 100,0 % | 21 | 1 | 61 / 240 / 496 |
+| paracetamol_rcp.pdf | 12 | 43,5 % | 17 | 99,8 % | 46 | 3 | 8 / 115 / 496 |
+| **Total** | **164** | | **144** | | **439** | **22** | |
+
+« Avant » = code de l'étape 6 avec pymupdf 1.28.2. « Après » = correctifs ci-dessous.
+Avec pymupdf 1.28.2 et les correctifs, le résultat est le même : 99,8 à 100 % du texte
+gardé, mêmes rubriques, 426 chunks (l'oméprazole RCP a moins de tableaux détectés).
 
 - Nombre de PDF : 10
-- Nombre de chunks : 144 (dont 66 marqués « tableau »)
-- Aucun chunk ne dépasse 512 tokens (max 511).
+- Nombre de chunks : 439 (dont 22 tableaux)
+- Aucun chunk ne dépasse 512 tokens.
 - Rubriques reconnues :
-  - RCP : 1, 2, 3, 4, 4.1 et les rubriques de fin (9, 10, 11, 12) seulement.
-    **4.2 à 4.9, 5.x et 6.x ne sont jamais reconnues** (sauf 4.2 pour le paracétamol).
-  - Notices : les titres sont bien numérotés « 1. » à « 6. » dans les PDF, mais seuls
-    1 et 2 apparaissent comme rubriques ; la notice paracétamol a ses 6 chunks
-    dans « 0 En-tête du document ».
+  - les 5 RCP : toutes les rubriques, de 1 à 12, avec 4.1 à 4.9, 5.1 à 5.3 et 6.1 à 6.6 ;
+  - les 4 notices : 1 à 6 (le sommaire du début reste dans « 0 En-tête du document »).
+- Faux titres : aucun (adresses, sommaire des notices et liste numérotée de la notice
+  amoxicilline ne créent plus de rubrique).
 
-### Anomalies
+### Anomalies restantes
 
-1. **Pages entières détectées comme tableaux (bloquant).** Sur 139 des 164 pages,
-   `page.find_tables()` (pdf_loader.py) prend le cadre de la page imprimée depuis la
-   BDPM pour un tableau d'une ligne et trois colonnes. Tout le texte de la page devient
-   un « tableau » : les titres de rubriques qu'il contient ne passent jamais par
-   `HEADING_RE`, d'où une rubrique bloquée sur la dernière vue (« 4.1 Indications
-   thérapeutiques » sur 7 à 13 chunks par RCP, « 3 FORME PHARMACEUTIQUE » sur 23 chunks
-   de l'amoxicilline).
-2. **Pages perdues (bloquant).** Une telle « page-tableau » se compose d'une ligne
-   d'en-tête et d'un séparateur, sans ligne de données. Si elle dépasse 512 tokens,
-   `split_table` renvoie une liste vide et la page disparaît. **90 pages perdues sur 164**
-   (12 sur 21 pour l'ibuprofène, 14 sur 23 pour l'oméprazole). Le texte conservé va de
-   13 % (metformine notice) à 73 % (amoxicilline RCP) du texte du PDF.
-3. **ibuprofene_notice.pdf est une copie du RCP** : le texte extrait est identique à
-   celui de ibuprofene_rcp.pdf (même titre « 1. DENOMINATION DU MEDICAMENT »). Seul le
-   fichier binaire diffère. Il faut télécharger la vraie notice.
-4. **Faux titres** (ligne commençant par un nombre et une majuscule) :
-   - adresses : « 21 AGION ANARGYRON ST. » (metformine notice), « 22 QUAI GALLIENI »
-     (oméprazole notice) ; aussi « 37 RUE SAINT ROMAIN », « 2 RUE DU PRESSOIR VERT »,
-     « 56 ROUTE DE CHOISY », masqués aujourd'hui par l'anomalie 1 ;
-   - liste numérotée « Conseils / éducation sanitaire » de la notice amoxicilline
-     (« 1. Il est très important de respecter la dose… » à « 5. S'il vous reste des
-     antibiotiques… ») prise pour les rubriques 1 à 5.
-   - Le sommaire en tête de notice (« 1. Qu'est-ce que… » à « 6. Contenu… ») ouvre aussi
-     les rubriques avant le vrai texte.
-5. **Titres coupés** : un titre sur deux lignes n'en garde que la première
-   (« 12 INSTRUCTIONS POUR LA PREPARATION DES »).
-6. **En-têtes de tableaux** : la répétition de l'en-tête fonctionne (jusqu'à 3 morceaux
-   pour un tableau de l'oméprazole), mais pour les pages-tableaux « l'en-tête » répété
-   est la première ligne de texte de la page, pas un vrai en-tête de colonnes.
-   Seuls 19 des 66 chunks « tableau » sont de vrais tableaux à plusieurs colonnes.
+- **ibuprofene_notice.pdf est une copie du RCP** : même texte que ibuprofene_rcp.pdf
+  (d'où les rubriques 4.1 à 12 d'un RCP). À remplacer par la vraie notice (Nour).
+- Titres de notice coupés sans mot de liaison final (« 1. QU’EST-CE QUE OMEPRAZOLE CRISTERS
+  LAB 20 mg, gélule ») : le nom de la rubrique reste tronqué, sans effet sur le découpage.
 
-### Corrections proposées (chunking.py et pdf_loader.py non modifiés)
+## Correctifs appliqués
 
-1. `pdf_loader._extract_page` : ignorer un tableau qui couvre presque toute la page
-   (surface > 70 % de `page.rect`) ou qui n'a qu'une ligne ; son texte repasse alors
-   par les blocs de texte et la détection des titres.
-2. `split_table` : ne jamais renvoyer une liste vide ; si le tableau n'a pas de ligne de
-   données ou si une ligne seule dépasse `max_len`, découper son texte avec le découpeur
-   récursif.
-3. `HEADING_RE` : n'accepter que les numéros de rubriques attendus (1 à 12 pour un RCP,
-   1 à 6 pour une notice, sous-rubriques 4.x à 6.x) et exiger un numéro croissant ;
-   pour les notices, reconnaître les titres par leur formulation
-   (« Qu'est-ce que », « Quelles sont », « Comment prendre », « Quels sont »,
-   « Comment conserver », « Contenu de l'emballage ») et ignorer le sommaire.
-4. Recoller la ligne suivante à un titre en majuscules qui ne se termine pas.
-5. Remplacer `data/raw/ibuprofene_notice.pdf` par la vraie notice.
+Avant correctif, 90 pages sur 164 disparaissaient et seuls 12 à 63 % du texte de chaque PDF
+arrivaient dans les chunks.
+
+1. **Cadres de page ignorés** (`pdf_loader.is_layout_frame`). Avec pymupdf 1.28.2,
+   `find_tables()` prenait le cadre des pages imprimées depuis la BDPM pour un tableau
+   (139 pages sur 164). Un « tableau » est désormais ignoré s'il a moins de 2 lignes ou
+   une seule colonne remplie, ou s'il couvre plus de 60 % de la page et contient un autre
+   tableau. Son texte repasse par les blocs de texte, donc par la détection des titres.
+   Un grand tableau réel (posologie de l'amoxicilline : 16 lignes × 2 colonnes, 72 % de
+   la page) reste un tableau.
+2. **Aucun texte perdu** (`chunking.split_table`, `chunk_document`). `split_table` ne
+   renvoie plus jamais une liste vide (un tableau sans ligne de données est gardé entier),
+   et un morceau de tableau qui dépasse encore 512 tokens est redécoupé par le découpeur
+   récursif (`is_table` reste vrai).
+3. **Moins de faux titres** (`chunking._accept_heading`). Un titre doit :
+   avoir un point après le numéro ou un numéro à point (rejette « 21 AGION ANARGYRON ST. »,
+   « 56 ROUTE DE CHOISY ») ; avoir un numéro plus grand que la rubrique en cours (rejette
+   la liste « 1. Il est très important… » après la rubrique 6) ; s'il est de premier niveau,
+   commencer par un mot en MAJUSCULES (rejette le sommaire « 1. Qu'est-ce que… » des
+   notices, garde « 1. QU’EST-CE QUE… »).
+4. **Titres sur deux lignes** (`chunking._heading_title`). Si un titre finit par un mot de
+   liaison (DE, DES, ET…) et que la ligne suivante, courte, commence en majuscules, elle est
+   recollée : « 12 INSTRUCTIONS POUR LA PREPARATION DES RADIOPHARMACEUTIQUES ».
+5. **Environnement** : `.venv` recréé en Python 3.12 (`datetime.UTC` de `ingest.py`
+   demande Python 3.11 ou plus).
+
+Chaque correctif a ses tests dans `tests/test_pdf_loader.py` et `tests/test_chunking.py`,
+avec de vraies lignes tirées des PDF (adresses, sommaire, liste amoxicilline).
