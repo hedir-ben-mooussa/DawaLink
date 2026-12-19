@@ -12,4 +12,4 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking"]
+known-first-party = ["config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking", "check_golden"]
