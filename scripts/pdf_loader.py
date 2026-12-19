@@ -13,6 +13,9 @@ import pymupdf
 
 from chunking import PageItem
 
+# Au-delà de cette part de la page, un tableau qui en contient un autre est un cadre
+FRAME_AREA_RATIO = 0.6
+
 
 def _clean_cell(cell: object) -> str:
     """Cellule → texte d'une ligne, sans '|' non échappé ; None et vide → ""."""
@@ -49,13 +52,43 @@ def _inside(block_rect: pymupdf.Rect, table_rects: list[pymupdf.Rect]) -> bool:
     return any((block_rect & rect).get_area() > 0.5 * area for rect in table_rects)
 
 
+def is_layout_frame(
+    rows: list[list[object]],
+    rect: pymupdf.Rect,
+    page_rect: pymupdf.Rect,
+    other_rects: list[pymupdf.Rect],
+) -> bool:
+    """Vrai si un « tableau » détecté n'est qu'un cadre de mise en page.
+
+    Les pages imprimées depuis la BDPM sont entourées d'un cadre que PyMuPDF peut prendre
+    pour un tableau d'une ligne couvrant toute la page. Un vrai tableau a au moins 2 lignes
+    et 2 colonnes remplies. Un grand tableau (plus de 60 % de la page) qui en contient un
+    autre n'est qu'un cadre autour de ce tableau. Un tableau de posologie d'une page entière,
+    lui, reste un tableau.
+    """
+    cells = [[_clean_cell(c) for c in row] for row in rows]
+    n_rows = sum(1 for row in cells if any(row))
+    width = max((len(row) for row in cells), default=0)
+    n_cols = sum(1 for i in range(width) if any(i < len(row) and row[i] for row in cells))
+    if n_rows < 2 or n_cols < 2:
+        return True
+    big = rect.get_area() > FRAME_AREA_RATIO * page_rect.get_area()
+    return big and any(_inside(other, [rect]) for other in other_rects)
+
+
 def _extract_page(page: pymupdf.Page) -> list[PageItem]:
     # (ordonnée du haut, ordre, élément) : on trie ensuite pour garder l'ordre de lecture
     positioned: list[tuple[float, int, PageItem]] = []
     table_rects: list[pymupdf.Rect] = []
 
-    for table in page.find_tables().tables:
-        markdown = table_to_markdown(table.extract())
+    tables = page.find_tables().tables
+    rects = [pymupdf.Rect(t.bbox) for t in tables]
+    for i, table in enumerate(tables):
+        rows = table.extract()
+        # Un cadre de page est ignoré : son texte repasse par les blocs de texte (et les titres)
+        if is_layout_frame(rows, rects[i], page.rect, rects[:i] + rects[i + 1 :]):
+            continue
+        markdown = table_to_markdown(rows)
         if markdown:
             rect = pymupdf.Rect(table.bbox)
             table_rects.append(rect)

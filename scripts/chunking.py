@@ -23,8 +23,17 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 # Un élément de page : ("text", contenu) ou ("table", tableau Markdown)
 PageItem = tuple[str, str]
 
-# Titres numérotés : « 4.6. Fertilité, grossesse et allaitement », « 2. QUELLES SONT… »
-HEADING_RE = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,2})\.?\s+([A-ZÀ-Ý][^\n]{2,150})$")
+# Lignes candidates à un titre : « 4.6. Fertilité, grossesse et allaitement », « 2. QUELLES SONT… ».
+# Groupes : numéro, point final éventuel, intitulé. Les règles de _accept_heading trient ensuite.
+HEADING_RE = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,2})(\.?)\s+([A-ZÀ-Ý][^\n]{2,150})$")
+
+# Mots qui ne terminent pas un titre : « 12. INSTRUCTIONS POUR LA PREPARATION DES » continue
+# sur la ligne suivante (« RADIOPHARMACEUTIQUES »).
+CONTINUATION_WORDS = {
+    "A", "À", "AU", "AUX", "AVANT", "D'", "D’", "DANS", "DE", "DES", "DU", "EN", "ET",
+    "L'", "L’", "LA", "LE", "LES", "POUR", "SUR",
+}  # fmt: skip
+MAX_CONTINUATION_CHARS = 80
 
 DEFAULT_RUBRIQUE = "0 En-tête du document"
 MIN_CHUNK_CHARS = 20
@@ -58,23 +67,75 @@ def parse_filename(source: str) -> tuple[str, str]:
     return stem, "autre"
 
 
+def _number(rubrique: str) -> tuple[int, ...]:
+    """« 4.6 Fertilité… » → (4, 6) ; « 0 En-tête du document » → (0,)."""
+    head = rubrique.split(" ", 1)[0]
+    try:
+        return tuple(int(part) for part in head.split("."))
+    except ValueError:
+        return (0,)
+
+
+def _is_upper_word(word: str) -> bool:
+    """« QU’EST-CE », « DENOMINATION », « NUMERO(S) » oui ; « Qu'est-ce », « Il » non."""
+    letters = [c for c in word if c.isalpha()]
+    return len(letters) >= 2 and all(c.isupper() for c in letters)
+
+
+def _accept_heading(match: re.Match, current: tuple[int, ...]) -> bool:
+    """Garde un vrai titre de rubrique, rejette adresses, listes numérotées et sommaire.
+
+    - un point après le numéro (« 1. », « 4.6. ») ou un numéro à point (« 4.6 ») :
+      « 21 AGION ANARGYRON ST. » ou « 56 ROUTE DE CHOISY » ne sont pas des titres ;
+    - un numéro plus grand que celui de la rubrique en cours (4.5 → 4.6 oui, 6 → 1 non) :
+      la liste « 1. Il est très important… » après la rubrique 6 est ignorée ;
+    - un titre de premier niveau commence par un mot en MAJUSCULES (« 1. DENOMINATION »,
+      « 1. QU’EST-CE QUE ») : le sommaire des notices (« 1. Qu'est-ce que… ») est ignoré.
+    """
+    number, dot, title = match.group(1), match.group(2), match.group(3)
+    if not dot and "." not in number:
+        return False
+    value = tuple(int(part) for part in number.split("."))
+    if value <= current:
+        return False
+    return len(value) > 1 or _is_upper_word(title.split()[0])
+
+
+def _heading_title(title: str, next_line: str | None) -> str:
+    """Recolle la suite d'un titre coupé sur deux lignes (« … DES » + « RADIOPHARMACEUTIQUES »)."""
+    title = title.strip()
+    if next_line is None or not title or title[-1] in ".?!:;)":
+        return title
+    next_line = next_line.strip()
+    if (
+        title.split()[-1].upper() in CONTINUATION_WORDS
+        and next_line
+        and len(next_line) <= MAX_CONTINUATION_CHARS
+        and _is_upper_word(next_line.split()[0])
+    ):
+        return f"{title} {next_line}"
+    return title
+
+
 def split_into_sections(text: str, current: str) -> tuple[list[tuple[str, str]], str]:
     """Coupe un texte aux titres de rubriques.
 
     `current` est la rubrique en cours à la fin de la page précédente : une rubrique qui
-    continue sur la page suivante garde donc son nom. Le titre reste dans le texte de sa
-    section, car il aide la recherche.
+    continue sur la page suivante garde donc son nom, et son numéro sert à refuser un faux
+    titre plus petit. Le titre reste dans le texte de sa section, car il aide la recherche.
     """
     sections: list[tuple[str, str]] = []
     rubrique = current
     buffer: list[str] = []
-    for line in text.split("\n"):
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
         match = HEADING_RE.match(line)
-        if match:
+        if match and _accept_heading(match, _number(rubrique)):
             body = "\n".join(buffer).strip()
             if body:
                 sections.append((rubrique, body))
-            rubrique = f"{match.group(1)} {match.group(2).strip()}"
+            next_line = lines[i + 1] if i + 1 < len(lines) else None
+            rubrique = f"{match.group(1)} {_heading_title(match.group(3), next_line)}"
             buffer = [line.strip()]
         else:
             buffer.append(line)
@@ -117,7 +178,9 @@ def split_table(markdown: str, max_len: int, length_fn: Callable[[str], int] = l
             current.append(row)
     if current:
         pieces.append("\n".join(header + current))
-    return pieces
+    # Sans ligne de données (cadre de page, tableau d'une ligne), on garde le tableau entier :
+    # chunk_document le redécoupe s'il est trop long. Rien ne disparaît.
+    return pieces or [markdown]
 
 
 def chunk_document(
@@ -156,7 +219,10 @@ def chunk_document(
         for kind, raw in items:
             if kind == "table":
                 for piece in split_table(raw, max_len, length_fn):
-                    add(piece, rubrique, page_num, True)
+                    # Une ligne de tableau seule trop longue : découpage récursif, sans rien perdre
+                    subpieces = splitter.split_text(piece) if length_fn(piece) > max_len else [piece]
+                    for sub in subpieces:
+                        add(sub, rubrique, page_num, True)
                 continue
             sections, rubrique = split_into_sections(normalize_text(raw), rubrique)
             for rub, body in sections:
