@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
@@ -47,7 +47,7 @@ class RerankerLike(Protocol):
 class LLM(Protocol):
     async def complete(self, messages: list[dict[str, str]]) -> str: ...
 
-    def stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]: ...
+    def stream(self, messages: list[dict[str, str]]) -> AsyncGenerator[str, None]: ...
 
 
 @dataclass
@@ -164,11 +164,6 @@ class RAGEngine:
     ) -> RetrievalTrace:
         """trace() dans un thread : calculs CPU et appels Qdrant hors de la boucle asyncio."""
         return await asyncio.to_thread(self.trace, question, medicament, category)
-
-    async def aretrieve(
-        self, question: str, medicament: str | None = None, category: str | None = None
-    ) -> RetrievalResult:
-        return await asyncio.to_thread(self.retrieve, question, medicament, category)
 
     def _require_llm(self) -> LLM:
         if self.llm is None:

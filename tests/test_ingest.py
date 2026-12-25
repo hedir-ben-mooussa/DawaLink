@@ -1,16 +1,15 @@
 import hashlib
 import math
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pymupdf
 import pytest
 from qdrant_client import QdrantClient
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from transformers import PreTrainedTokenizerFast
 
+import chunking
 import ingest
 from chunking import build_splitter, chunk_document
 from ingest import ensure_collection, parse_args, run, token_length_fn, upsert_chunks
@@ -46,8 +45,21 @@ class FakeEmbedder:
         return vectors
 
 
-def fake_tokenizer() -> PreTrainedTokenizerFast:
-    """Un token par mot, construit en mémoire : ni réseau ni modèle."""
+class WordTokenizer:
+    """Un token par mot : ce que l'ingestion utilise d'un tokenizer (encode), sans transformers."""
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        ids = [0] * len(text.split())
+        return [101, *ids, 102] if add_special_tokens else ids
+
+
+def hf_word_tokenizer():
+    """Vrai tokenizer transformers construit en mémoire (un token par mot) : importe transformers (~1 s)."""
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
     backend = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
     return PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]")
@@ -115,7 +127,12 @@ def test_recreate_empties_the_collection(client):
 
 
 def test_token_length_fn_ignores_special_tokens():
-    assert token_length_fn(fake_tokenizer())("trois mots ici") == 3
+    assert token_length_fn(WordTokenizer())("trois mots ici") == 3
+
+
+@pytest.mark.slow
+def test_token_length_fn_with_a_real_transformers_tokenizer():
+    assert token_length_fn(hf_word_tokenizer())("trois mots ici") == 3
 
 
 def test_help_and_defaults_show_collection_and_setting(capsys):
@@ -144,16 +161,32 @@ def raw_dir(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def fake_extract(path: Path) -> list[list[tuple[str, str]]]:
+    """Remplace extract_pdf (détection de tableaux PyMuPDF, lente) ; un fichier non PDF échoue."""
+    if not path.read_bytes().startswith(b"%PDF"):
+        raise ValueError("pas un PDF")
+    return [[("text", "4.2. Posologie\nAdulte : 1 comprimé matin et soir pendant le repas.")]]
+
+
+@pytest.fixture
+def fast_chunking(monkeypatch):
+    """Découpage sans transformers ni PyMuPDF : longueurs en mots, pages factices."""
+    monkeypatch.setattr(ingest, "extract_pdf", fake_extract)
+    monkeypatch.setattr(
+        ingest, "build_splitter", lambda size, overlap, _tok: chunking.build_splitter(size, overlap)
+    )
+
+
 def _boom(*_args):
     raise AssertionError("le dry-run ne doit charger ni le modèle ni Qdrant")
 
 
-def test_dry_run_touches_neither_model_nor_qdrant(raw_dir):
+def test_dry_run_touches_neither_model_nor_qdrant(raw_dir, fast_chunking):
     args = parse_args(["--dry-run", "--raw-dir", str(raw_dir)])
     logs: list[str] = []
     report = run(
         args,
-        tokenizer_loader=lambda _name: fake_tokenizer(),
+        tokenizer_loader=lambda _name: WordTokenizer(),
         embedder_loader=_boom,
         client_factory=_boom,
         log=logs.append,
@@ -163,9 +196,9 @@ def test_dry_run_touches_neither_model_nor_qdrant(raw_dir):
     assert "dry-run" in "\n".join(logs)
 
 
-def test_run_ingests_and_continues_after_a_broken_pdf(raw_dir):
+def test_run_ingests_and_continues_after_a_broken_pdf(raw_dir, fast_chunking):
     qdrant = QdrantClient(":memory:")
-    embedder = FakeEmbedder(fake_tokenizer())
+    embedder = FakeEmbedder(WordTokenizer())
     args = parse_args(
         ["--raw-dir", str(raw_dir), "--collection", COLLECTION, "--chunk-size", "64", "--chunk-overlap", "8"]
     )
@@ -183,3 +216,81 @@ def test_run_ingests_and_continues_after_a_broken_pdf(raw_dir):
     summary = "\n".join(logs)
     assert f"{COLLECTION} — 64/8" in summary
     assert "ERREUR broken_rcp.pdf" in summary
+
+
+@pytest.mark.slow
+def test_dry_run_end_to_end_with_real_pdfs_and_transformers_tokenizer(raw_dir):
+    """Vrai extract_pdf (PyMuPDF) et vrai tokenizer transformers, construit en mémoire."""
+    args = parse_args(["--dry-run", "--raw-dir", str(raw_dir)])
+    report = run(args, tokenizer_loader=lambda _name: hf_word_tokenizer(), embedder_loader=_boom,
+                 client_factory=_boom, log=lambda _msg: None)  # fmt: skip
+    assert report.chunks == {"metformine_rcp.pdf": 1, "paracetamol_rcp.pdf": 1}
+    assert "broken_rcp.pdf" in report.errors
+
+
+# --------------------------------------------------------------------------- bords et chargeurs
+
+
+def test_list_pdfs_single_file_by_name_or_path(raw_dir):
+    assert ingest.list_pdfs(raw_dir, "paracetamol_rcp.pdf") == [raw_dir / "paracetamol_rcp.pdf"]
+    assert ingest.list_pdfs(raw_dir, str(raw_dir / "metformine_rcp.pdf")) == [raw_dir / "metformine_rcp.pdf"]
+    with pytest.raises(FileNotFoundError):
+        ingest.list_pdfs(raw_dir, "absent.pdf")
+
+
+def test_upsert_chunks_empty_or_several_documents(client):
+    assert upsert_chunks(client, COLLECTION, [], FakeEmbedder()) == 0
+    mixed = make_chunks(1) + make_chunks(1, source="ibuprofene_rcp.pdf")
+    with pytest.raises(ValueError, match="un seul document"):
+        upsert_chunks(client, COLLECTION, mixed, FakeEmbedder())
+
+
+def test_parse_args_rejects_overlap_not_smaller_than_size(capsys):
+    with pytest.raises(SystemExit):
+        parse_args(["--chunk-size", "64", "--chunk-overlap", "64"])
+    assert "--chunk-overlap" in capsys.readouterr().err
+
+
+class FakeSentenceTransformer:
+    def __init__(self, name: str, dimension: int | None = 8) -> None:
+        self.name, self._dimension, self.tokenizer = name, dimension, WordTokenizer()
+
+    def get_embedding_dimension(self) -> int | None:
+        return self._dimension
+
+    def encode(self, texts, **kwargs):
+        assert kwargs["normalize_embeddings"] is True
+        return SimpleNamespace(tolist=lambda: [[1.0, 0.0] for _ in texts])
+
+
+def test_model_loaders_use_transformers_and_sentence_transformers(monkeypatch):
+    """Chargeurs des vrais modèles, avec de faux modules : ni téléchargement ni import de torch."""
+    auto = SimpleNamespace(from_pretrained=lambda name: ("tokenizer", name))
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoTokenizer=auto))
+    monkeypatch.setitem(sys.modules, "sentence_transformers",
+                        SimpleNamespace(SentenceTransformer=FakeSentenceTransformer))  # fmt: skip
+    assert ingest.load_tokenizer("BAAI/bge-m3") == ("tokenizer", "BAAI/bge-m3")
+    embedder = ingest.load_embedder("BAAI/bge-m3")
+    assert embedder.dimension == 8 and isinstance(embedder.tokenizer, WordTokenizer)
+    assert embedder.embed(["a", "b"]) == [[1.0, 0.0], [1.0, 0.0]]
+
+
+def test_embedder_without_dimension_is_rejected(monkeypatch):
+    model = SimpleNamespace(SentenceTransformer=lambda name: FakeSentenceTransformer(name, dimension=None))
+    monkeypatch.setitem(sys.modules, "sentence_transformers", model)
+    with pytest.raises(ValueError, match="dimension"):
+        ingest.SentenceTransformerEmbedder("x")
+
+
+def test_connect_qdrant_and_main(monkeypatch, raw_dir):
+    monkeypatch.setattr(ingest, "QdrantClient", lambda host, port: ("qdrant", host, port))
+    assert ingest.connect_qdrant("h", 1) == ("qdrant", "h", 1)
+
+    calls = []
+    monkeypatch.setattr(
+        ingest, "run", lambda args: calls.append(args) or ingest.Report("c", "s", errors={"x": "e"})
+    )
+    assert ingest.main(["--dry-run", "--raw-dir", str(raw_dir)]) == 1
+    monkeypatch.setattr(ingest, "run", lambda args: ingest.Report("c", "s"))
+    assert ingest.main([]) == 0
+    assert calls[0].dry_run is True

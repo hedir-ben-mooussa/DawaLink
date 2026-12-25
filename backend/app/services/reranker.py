@@ -31,7 +31,8 @@ class RerankOutput:
 def load_cross_encoder(model_name: str, max_length: int = 512) -> CrossEncoderModel:
     from sentence_transformers import CrossEncoder
 
-    return CrossEncoder(model_name, max_length=max_length)
+    model: CrossEncoderModel = CrossEncoder(model_name, max_length=max_length)
+    return model
 
 
 class Reranker:
@@ -47,12 +48,13 @@ class Reranker:
         if not candidates:
             return RerankOutput([], 0.0)
         started = time.perf_counter()
-        scores = self.model.predict(
+        raw = self.model.predict(
             [(question, c.text) for c in candidates], batch_size=self.batch_size, show_progress_bar=False
         )
         elapsed_ms = 1000 * (time.perf_counter() - started)
         scored = list(candidates)
+        scores = [float(s) for s in raw]
         for cand, score in zip(scored, scores, strict=True):
-            cand.rerank_score = float(score)
-        order = sorted(range(len(scored)), key=lambda i: (-scored[i].rerank_score, i))  # type: ignore[operator]
+            cand.rerank_score = score
+        order = sorted(range(len(scored)), key=lambda i: (-scores[i], i))
         return RerankOutput([scored[i] for i in order[:top_k]], elapsed_ms)

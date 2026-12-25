@@ -3,10 +3,16 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+import pdf_loader
 from chunking import build_splitter, chunk_document
-from pdf_loader import extract_pdf, is_layout_frame, table_to_markdown
+from pdf_loader import _extract_page, extract_pdf, is_layout_frame, table_to_markdown
 
 TABLE = [["Poids", "Dose"], ["20 kg", "300 mg"], ["40 kg", "600 mg"]]
+
+# Les tests qui passent par page.find_tables() (détection de tableaux de PyMuPDF : ~1,5 s au premier
+# appel, 0,2 à 0,4 s ensuite) sont marqués « slow ». La logique de _extract_page est testée vite,
+# plus bas, avec une fausse page.
+slow = pytest.mark.slow
 
 
 def _draw_table(page: pymupdf.Page, x0: float, y0: float, rows: list[list[str]]) -> None:
@@ -38,6 +44,7 @@ def sample_pdf(tmp_path: Path) -> Path:
     return path
 
 
+@slow
 def test_extract_pdf_returns_page_items_in_order(sample_pdf: Path):
     pages = extract_pdf(sample_pdf)
 
@@ -53,6 +60,7 @@ def test_extract_pdf_returns_page_items_in_order(sample_pdf: Path):
     assert pages[1] == [("text", "4.3. Contre-indications\nInsuffisance hépatique sévère.")]
 
 
+@slow
 def test_table_is_markdown_and_not_repeated_in_text(sample_pdf: Path):
     page1 = extract_pdf(sample_pdf)[0]
     tables = [content for kind, content in page1 if kind == "table"]
@@ -78,6 +86,7 @@ def test_empty_table_gives_empty_string():
     assert table_to_markdown([[None, ""], []]) == ""
 
 
+@slow
 def test_extract_then_chunk_keeps_rubrique(sample_pdf: Path):
     pages = extract_pdf(sample_pdf)
     chunks = chunk_document(pages, sample_pdf.name, build_splitter(200, 20), max_len=200)
@@ -109,6 +118,7 @@ def framed_pdf(tmp_path: Path) -> Path:
     return path
 
 
+@slow
 def test_page_frame_is_not_a_table(framed_pdf: Path):
     (items,) = extract_pdf(framed_pdf)
 
@@ -118,6 +128,7 @@ def test_page_frame_is_not_a_table(framed_pdf: Path):
     assert "4.3. Contre-indications" in text
 
 
+@slow
 def test_one_row_table_is_not_a_table(tmp_path: Path):
     doc = pymupdf.open()
     page = doc.new_page()
@@ -147,3 +158,80 @@ def test_is_layout_frame_rules():
     # vrais tableaux : petit, ou grand tableau de posologie d'une page entière
     assert not is_layout_frame(TABLE, small, PAGE, [])
     assert not is_layout_frame(TABLE, big, PAGE, [])
+
+
+# --------------------------------------------------------------------------- fausse page (rapide)
+
+
+class FakeTable:
+    def __init__(self, bbox: tuple[float, float, float, float], rows: list[list[object]]) -> None:
+        self.bbox, self._rows = bbox, rows
+
+    def extract(self) -> list[list[object]]:
+        return self._rows
+
+
+class FakePage:
+    """Imite ce que _extract_page lit d'une page PyMuPDF : rect, find_tables(), get_text("blocks")."""
+
+    def __init__(self, tables: list[FakeTable], blocks: list[tuple]) -> None:
+        self.rect = PAGE
+        self._tables, self._blocks = tables, blocks
+
+    def find_tables(self):
+        return type("Finder", (), {"tables": self._tables})()
+
+    def get_text(self, kind: str, sort: bool = False) -> list[tuple]:
+        assert (kind, sort) == ("blocks", True)
+        return self._blocks
+
+
+def _block(
+    y0: float, text: str, block_type: int = 0, x0: float = 72, x1: float = 400, y1: float | None = None
+):
+    return (x0, y0, x1, y0 + 14 if y1 is None else y1, text, 0, block_type)
+
+
+def test_extract_page_orders_text_and_tables_and_drops_table_text():
+    table = FakeTable((72, 130, 372, 202), TABLE)
+    blocks = [
+        _block(72, "4.2. Posologie et mode d'administration"),
+        _block(96, "Adulte : 1 comprimé toutes les 6 heures."),
+        _block(140, "Poids Dose"),  # texte du tableau : déjà dans le Markdown
+        _block(260, "Ne pas dépasser 3 g par jour."),
+    ]
+    items = _extract_page(FakePage([table], blocks))
+    assert [kind for kind, _ in items] == ["text", "table", "text"]
+    assert items[0][1] == "4.2. Posologie et mode d'administration\nAdulte : 1 comprimé toutes les 6 heures."
+    assert items[1][1] == table_to_markdown(TABLE)
+    assert items[2][1] == "Ne pas dépasser 3 g par jour."
+
+
+def test_extract_page_ignores_layout_frame_images_and_blank_blocks():
+    frame = FakeTable((28, 47, 567, 794), [["", "Toute la page", ""]])
+    blocks = [
+        _block(80, "4.3. Contre-indications"),
+        _block(100, "   "),  # bloc vide
+        _block(120, "<image>", block_type=1),  # image
+        _block(140, "Insuffisance hépatique sévère."),
+    ]
+    assert _extract_page(FakePage([frame], blocks)) == [
+        ("text", "4.3. Contre-indications\nInsuffisance hépatique sévère.")
+    ]
+
+
+def test_extract_page_zero_area_block_belongs_to_table_by_its_corner():
+    table = FakeTable((72, 130, 372, 202), TABLE)
+    flat = _block(150, "trait", x0=100, x1=100, y1=150)  # surface nulle, coin dans le tableau
+    assert _extract_page(FakePage([table], [flat])) == [("table", table_to_markdown(TABLE))]
+
+
+def test_extract_pdf_reads_every_page(tmp_path: Path, monkeypatch):
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.new_page()
+    path = tmp_path / "x_rcp.pdf"
+    doc.save(path)
+    doc.close()
+    monkeypatch.setattr(pdf_loader, "_extract_page", lambda page: [("text", f"page {page.number + 1}")])
+    assert extract_pdf(path) == [[("text", "page 1")], [("text", "page 2")]]

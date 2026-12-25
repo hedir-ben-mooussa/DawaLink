@@ -3,13 +3,21 @@ import json
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
-import httpx
 import pytest
-from api_fakes import FailingLLM, FakeDBEngine, FakeQdrant, SlowLLM, make_services, mock_session
+from api_fakes import (
+    FailingLLM,
+    FakeDBEngine,
+    SlowLLM,
+    client_for,
+    make_services,
+    mock_session,
+    parse_sse,
+    qdrant_mock,
+)
 
-from app.api.chat import chat_events
+from app.api.chat import chat_events, llm_error_message
 from app.db.models import CitationRecord, Conversation, Message
 from app.db.session import get_session
 from app.main import create_app
@@ -18,26 +26,11 @@ from app.schemas import QueryRequest
 QUESTION = {"question": "L'ibuprofène est-il autorisé pendant la grossesse ?", "medicament": "ibuprofene"}
 
 
-def client_for(app) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
-
-
-def parse_sse(body: str) -> list[dict]:
-    """Paquets SSE « data: <json> » séparés par une ligne vide (les commentaires « : ping » sont ignorés)."""
-    events = []
-    for packet in body.replace("\r\n", "\n").split("\n\n"):
-        data = [line[len("data: ") :] for line in packet.split("\n") if line.startswith("data: ")]
-        if data:
-            events.append(json.loads("\n".join(data)))
-    return events
-
-
 # --------------------------------------------------------------------------- /health
 
 
-async def test_health_ok():
-    async with client_for(create_app(make_services())) as client:
-        response = await client.get("/health")
+async def test_health_ok(client, qdrant):
+    response = await client.get("/health")
     body = response.json()
     assert response.status_code == 200
     assert body["status"] == "ok" and body["version"] == "0.4.0"
@@ -45,10 +38,11 @@ async def test_health_ok():
     assert body["postgres"]["ok"] is True
     assert body["models"]["llm"] == "mistral-small-latest"
     assert body["models"]["reranker"] == "BAAI/bge-reranker-base"
+    qdrant.count.assert_called_once_with("test_collection", exact=True)
 
 
 async def test_health_degraded_when_qdrant_and_postgres_fail():
-    services = make_services(qdrant=FakeQdrant(fail=True), db_engine=FakeDBEngine(fail=True))
+    services = make_services(qdrant=qdrant_mock(fail=True), db_engine=FakeDBEngine(fail=True))
     async with client_for(create_app(services)) as client:
         body = (await client.get("/health")).json()
     assert body["status"] == "degraded"
@@ -65,10 +59,8 @@ async def test_health_without_database():
 # --------------------------------------------------------------------------- SSE
 
 
-async def test_chat_stream_event_order_and_format():
-    services = make_services()
-    async with client_for(create_app(services)) as client:
-        response = await client.post("/api/v1/chat/stream", json=QUESTION)
+async def test_chat_stream_event_order_and_format(client):
+    response = await client.post("/api/v1/chat/stream", json=QUESTION)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     assert "data: " in response.text and "\n\n" in response.text.replace("\r\n", "\n")
@@ -89,10 +81,8 @@ async def test_chat_stream_event_order_and_format():
     assert done["confidence"] == 2.0 and done["refused"] is False  # 2 × « grossesse » dans [1]
 
 
-async def test_chat_stream_persists_question_answer_and_citations():
-    services = make_services()
-    async with client_for(create_app(services)) as client:
-        events = parse_sse((await client.post("/api/v1/chat/stream", json=QUESTION)).text)
+async def test_chat_stream_persists_question_answer_and_citations(client, services):
+    events = parse_sse((await client.post("/api/v1/chat/stream", json=QUESTION)).text)
     added = services.session.added
     conversation = next(o for o in added if isinstance(o, Conversation))
     user, assistant = [o for o in added if isinstance(o, Message)]
@@ -174,19 +164,16 @@ async def test_client_disconnect_stops_generation_and_keeps_partial_answer():
         {},
     ],
 )
-async def test_chat_stream_rejects_invalid_requests(body):
-    async with client_for(create_app(make_services())) as client:
-        response = await client.post("/api/v1/chat/stream", json=body)
+async def test_chat_stream_rejects_invalid_requests(client, body):
+    response = await client.post("/api/v1/chat/stream", json=body)
     assert response.status_code == 422
 
 
 # --------------------------------------------------------------------------- POST /chat
 
 
-async def test_chat_full_answer():
-    services = make_services()
-    async with client_for(create_app(services)) as client:
-        response = await client.post("/api/v1/chat", json=QUESTION)
+async def test_chat_full_answer(client):
+    response = await client.post("/api/v1/chat", json=QUESTION)
     body = response.json()
     assert response.status_code == 200
     assert body["answer"] == "Contre-indiqué au 3e trimestre [1]."
@@ -287,17 +274,16 @@ async def test_availability_unknown_or_missing_medicament():
 # --------------------------------------------------------------------------- CORS et OpenAPI
 
 
-async def test_cors_allows_frontend_origin():
-    async with client_for(create_app(make_services())) as client:
-        response = await client.options(
-            "/api/v1/chat/stream",
-            headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"},
-        )
+async def test_cors_allows_frontend_origin(client):
+    response = await client.options(
+        "/api/v1/chat/stream",
+        headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"},
+    )
     assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
 
 
-def test_openapi_has_no_empty_schema():
-    schema = create_app(make_services()).openapi()
+def test_openapi_has_no_empty_schema(app):
+    schema = app.openapi()
     components = schema["components"]["schemas"]
     for name in (
         "QueryRequest",
@@ -324,3 +310,79 @@ def test_settings_async_database_url(monkeypatch):
     s = Settings(_env_file=None, database_url="postgresql://u:p@h:5432/db")
     assert s.async_database_url == "postgresql+asyncpg://u:p@h:5432/db"
     assert Settings(_env_file=None).async_database_url is None
+
+
+# --------------------------------------------------------------------------- erreurs et dégradations
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (SimpleNamespace(status_code=401), "refuse la clé API (HTTP 401)"),
+        (SimpleNamespace(status_code=403), "refuse la clé API (HTTP 403)"),
+        (SimpleNamespace(raw_response=SimpleNamespace(status_code=402)), "abonnement actif (HTTP 402)"),
+        (SimpleNamespace(status_code=429), "saturé (HTTP 429)"),
+        (TimeoutError(), "n'a pas répondu à temps"),
+        (RuntimeError("secret interne"), "est indisponible"),
+    ],
+)
+def test_llm_error_message_is_readable_and_hides_details(exc, expected):
+    message = llm_error_message(exc)
+    assert expected in message and "secret" not in message
+
+
+async def test_without_mistral_key_stream_sends_error_and_chat_is_503():
+    services = make_services()
+    services.rag.llm = None
+    async with client_for(create_app(services)) as client:
+        events = parse_sse((await client.post("/api/v1/chat/stream", json=QUESTION)).text)
+        response = await client.post("/api/v1/chat", json=QUESTION)
+    assert [e["type"] for e in events] == ["status", "error"]
+    assert "MISTRAL_API_KEY" in events[-1]["message"]
+    assert response.status_code == 503
+    services.session.commit.assert_not_awaited()  # rien n'est enregistré
+
+
+async def test_database_failure_does_not_break_the_answer(services, client):
+    services.session.commit = AsyncMock(side_effect=OSError("PostgreSQL injoignable"))
+    events = parse_sse((await client.post("/api/v1/chat/stream", json=QUESTION)).text)
+    body = (await client.post("/api/v1/chat", json=QUESTION)).json()
+    assert events[-1]["type"] == "done" and "message_id" not in events[-1]
+    assert body["message_id"] is None and body["answer"]
+
+
+async def test_services_not_loaded_yet_is_503(app, client):
+    del app.state.services
+    response = await client.get("/health")
+    assert response.status_code == 503 and response.json() == {"detail": "Service en cours de démarrage."}
+
+
+async def test_availability_with_invalid_stock_rows_is_500():
+    rows = [{"pharmacie_id": 1, "nom": "P", "ville": "Tunis", "adresse": None, "de_garde": False,
+             "quantite": -1, "mis_a_jour": None}]  # fmt: skip
+    session = mock_session()
+    session.execute.return_value = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+    async with client_for(app_with_session(session)) as client:
+        response = await client.get("/api/v1/pharmacies/availability", params={"medicament": "ibuprofene"})
+    assert response.status_code == 500 and response.json()["detail"] == "Données de stock invalides."
+
+
+async def test_availability_city_filter_is_trimmed(db_session):
+    db_session.execute.return_value = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+    async with client_for(app_with_session(db_session)) as client:
+        body = (
+            await client.get(
+                "/api/v1/pharmacies/availability", params={"medicament": "metformine", "ville": " Sfax "}
+            )
+        ).json()
+    assert body == {"medicament": "metformine", "ville": " Sfax ", "pharmacies": [], "en_stock": 0,
+                    "total_unites": 0}  # fmt: skip
+    assert db_session.execute.await_args.args[1] == {"medicament": "metformine", "ville": "Sfax"}
+
+
+async def test_answer_not_saved_but_question_saved(services, client, caplog):
+    services.session.commit = AsyncMock(side_effect=[None, OSError("disque plein")])
+    events = parse_sse((await client.post("/api/v1/chat/stream", json=QUESTION)).text)
+    done = events[-1]
+    assert done["type"] == "done" and "message_id" not in done and done["session_id"]
+    assert "Historique non enregistré (réponse) : OSError: disque plein" in caplog.text

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 from app.services.retrieval import Candidate, RetrievalOutput
 
@@ -84,3 +85,35 @@ def mistral_response(text: str) -> SimpleNamespace:
 def mistral_event(delta: str | None) -> SimpleNamespace:
     choices = [] if delta is None else [SimpleNamespace(delta=SimpleNamespace(content=delta))]
     return SimpleNamespace(data=SimpleNamespace(choices=choices))
+
+
+class FakeMistralStream:
+    """Flux du SDK Mistral (EventStreamAsync) : itérable asynchrone, avec close() asynchrone."""
+
+    def __init__(self, events: Sequence[SimpleNamespace]) -> None:
+        self.events = list(events)
+        self.closed = False
+
+    def __aiter__(self) -> AsyncIterator[SimpleNamespace]:
+        return self._iterate()
+
+    async def _iterate(self) -> AsyncIterator[SimpleNamespace]:
+        for event in self.events:
+            yield event
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def mistral_client_mock(
+    text: str = "Réponse [1].", events: Sequence[SimpleNamespace] | None = None
+) -> MagicMock:
+    """Client Mistral simulé : chat.complete_async et chat.stream_async sont des AsyncMock (API async)."""
+    client = MagicMock(name="Mistral")
+    client.chat.complete_async = AsyncMock(return_value=mistral_response(text))
+    stream = FakeMistralStream(
+        events if events is not None else [mistral_event("Réponse "), mistral_event("[1].")]
+    )
+    client.chat.stream_async = AsyncMock(return_value=stream)
+    client.__aexit__ = AsyncMock(return_value=False)
+    return client

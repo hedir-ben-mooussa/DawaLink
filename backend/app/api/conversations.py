@@ -24,7 +24,7 @@ def to_dto(conversation: Conversation) -> ConversationDTO:
         messages=[
             MessageDTO(
                 id=m.id,
-                role=m.role,  # type: ignore[arg-type]
+                role=m.role,
                 content=m.content,
                 created_at=m.created_at,
                 medicament=m.medicament,

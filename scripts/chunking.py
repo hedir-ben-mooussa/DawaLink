@@ -17,8 +17,9 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter, TextSplitter
 
 # Un élément de page : ("text", contenu) ou ("table", tableau Markdown)
 PageItem = tuple[str, str]
@@ -145,9 +146,7 @@ def split_into_sections(text: str, current: str) -> tuple[list[tuple[str, str]],
     return sections, rubrique
 
 
-def build_splitter(
-    chunk_size: int, chunk_overlap: int, tokenizer: object | None = None
-) -> RecursiveCharacterTextSplitter:
+def build_splitter(chunk_size: int, chunk_overlap: int, tokenizer: Any | None = None) -> TextSplitter:
     """Découpeur récursif ; compte en tokens si on lui donne le tokenizer du modèle."""
     if tokenizer is not None:
         return RecursiveCharacterTextSplitter.from_huggingface_tokenizer(
@@ -186,7 +185,7 @@ def split_table(markdown: str, max_len: int, length_fn: Callable[[str], int] = l
 def chunk_document(
     pages: Sequence[Sequence[PageItem]],
     source: str,
-    splitter: RecursiveCharacterTextSplitter,
+    splitter: TextSplitter,
     max_len: int,
     length_fn: Callable[[str], int] = len,
 ) -> list[dict]:
