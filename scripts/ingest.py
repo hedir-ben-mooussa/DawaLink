@@ -273,6 +273,7 @@ def format_summary(report: Report, dry_run: bool = False) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    config.utf8_console()
     report = run(parse_args(argv))
     return 1 if report.errors else 0
 

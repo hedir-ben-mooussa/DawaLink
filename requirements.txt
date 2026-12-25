@@ -1,4 +1,4 @@
-qdrant-client>=1.12
+qdrant-client>=1.12,<1.14
 sentence-transformers>=3.0
 pymupdf>=1.24,<3
 langchain-text-splitters>=0.3
@@ -7,3 +7,4 @@ pytest>=8.0
 pytest-asyncio>=0.23
 ruff>=0.6
 mypy>=1.10
+httpx>=0.27

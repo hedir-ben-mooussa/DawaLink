@@ -151,6 +151,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None, chunker: Callable[[Path], list[dict]] = chunk_pdfs) -> int:
+    config.utf8_console()
     args = parse_args(argv)
     path = Path(args.golden)
     if not path.exists():

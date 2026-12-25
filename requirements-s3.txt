@@ -2,3 +2,5 @@
 ragas
 datasets
 fastembed
+-r backend/requirements.txt
+openai>=1.40  # juge Ragas : Mistral via son endpoint compatible OpenAI
