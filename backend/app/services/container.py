@@ -1,0 +1,87 @@
+"""Services partagés par l'application, chargés UNE fois au démarrage (lifespan) et fermés à l'arrêt.
+
+- moteur RAG : bge-m3, index BM25 (scroll Qdrant), cross-encoder, client Mistral ;
+- client Qdrant (synchrone, appelé via asyncio.to_thread) ;
+- moteur SQLAlchemy async + fabrique de sessions ; création des tables du backend.
+
+Les tests construisent un AppServices avec des faux composants et le passent à create_app().
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from app.core.config import Settings
+from app.services.rag_engine import RAGEngine
+
+logger = logging.getLogger("dawalink")
+
+
+@dataclass
+class AppServices:
+    settings: Settings
+    rag: RAGEngine
+    qdrant: Any = None  # QdrantClient (synchrone)
+    db_engine: AsyncEngine | None = None
+    sessionmaker: async_sessionmaker[AsyncSession] | None = None
+
+    @property
+    def collection(self) -> str:
+        return self.settings.qdrant_collection_name
+
+    @property
+    def bm25_chunks(self) -> int | None:
+        bm25 = getattr(self.rag.retriever, "bm25", None)
+        return len(bm25) if bm25 is not None else None
+
+
+async def load_services(settings: Settings) -> AppServices:
+    """Charge modèles, index et clients. Une erreur Qdrant ou modèle empêche le démarrage."""
+    has_key = settings.mistral_api_key is not None and bool(settings.mistral_api_key.get_secret_value())
+    if not has_key:
+        logger.warning("MISTRAL_API_KEY absente : /chat renverra une erreur de génération")
+    logger.info(
+        "Chargement de %s, %s et de l'index BM25…",
+        settings.embedding_model_name,
+        settings.reranker_model_name,
+    )
+    rag = await asyncio.to_thread(RAGEngine.from_settings, settings, has_key)
+    services = AppServices(settings=settings, rag=rag, qdrant=rag.retriever.client)  # type: ignore[attr-defined]
+    logger.info("BM25 : %s chunks de %s", services.bm25_chunks, settings.qdrant_collection_name)
+
+    url = settings.async_database_url
+    if url is None:
+        logger.warning("DATABASE_URL absente : l'historique ne sera pas enregistré")
+        return services
+    from app.db.session import create_engine, create_sessionmaker, create_tables
+
+    services.db_engine = create_engine(url)
+    services.sessionmaker = create_sessionmaker(services.db_engine)
+    if settings.db_create_tables:
+        try:
+            await create_tables(services.db_engine)
+        except Exception as exc:  # base indisponible : le chat fonctionne, sans historique
+            logger.warning("Création des tables impossible : %s: %s", type(exc).__name__, exc)
+    return services
+
+
+async def close_services(services: AppServices) -> None:
+    """Fermeture propre : client Mistral, client Qdrant, pool PostgreSQL."""
+    llm_client = getattr(services.rag.llm, "client", None)
+    if llm_client is not None and hasattr(llm_client, "__aexit__"):
+        try:
+            await llm_client.__aexit__(None, None, None)
+        except Exception as exc:
+            logger.warning("Fermeture du client Mistral : %s", exc)
+    if services.qdrant is not None and hasattr(services.qdrant, "close"):
+        try:
+            await asyncio.to_thread(services.qdrant.close)
+        except Exception as exc:
+            logger.warning("Fermeture du client Qdrant : %s", exc)
+    if services.db_engine is not None:
+        await services.db_engine.dispose()

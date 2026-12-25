@@ -327,6 +327,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    config.utf8_console()
     args = parse_args(argv)
     report = run(args)
     if not report.results:

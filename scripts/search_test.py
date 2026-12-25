@@ -88,6 +88,7 @@ def main(
     client_factory: Callable[[], QdrantClient] = connect_qdrant,
     log: Callable[[str], None] = print,
 ) -> int:
+    config.utf8_console()
     args = parse_args(argv)
     client = client_factory()
     if not client.collection_exists(args.collection):

@@ -15,6 +15,7 @@ from pdf_loader import extract_pdf
 
 
 def main() -> None:
+    config.utf8_console()
     parser = argparse.ArgumentParser(description="Aperçu du découpage d'un PDF")
     parser.add_argument("pdf")
     parser.add_argument("--chunk-size", type=int, default=config.CHUNK_SIZE)

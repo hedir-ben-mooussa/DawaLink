@@ -1,0 +1,12 @@
+# Dépendances du backend DawaLink (moteur RAG), installables seules dans le conteneur (S7).
+qdrant-client>=1.12,<1.14
+sentence-transformers>=3.0
+rank-bm25>=0.2.2
+mistralai>=1.2
+pydantic-settings>=2.4
+python-dotenv>=1.0
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sse-starlette>=2.1
+sqlalchemy[asyncio]>=2.0.30
+asyncpg>=0.29

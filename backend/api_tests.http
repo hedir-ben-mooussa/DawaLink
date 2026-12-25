@@ -1,0 +1,79 @@
+# Requêtes de test de l'API DawaLink (extension VS Code « REST Client » ou JetBrains HTTP Client).
+# Serveur : uvicorn backend.app.main:app --reload   (depuis la racine du dépôt)
+
+@base = http://localhost:8000
+
+### Santé : Qdrant (collection, points), PostgreSQL, modèles chargés, version
+GET {{base}}/health
+
+### Réponse complète (non streamée) — garde session_id pour la suite
+# @name chat
+POST {{base}}/api/v1/chat
+Content-Type: application/json
+
+{
+  "question": "L'ibuprofène est-il autorisé pendant la grossesse ?",
+  "medicament": "ibuprofene"
+}
+
+### Streaming SSE (événements status, sources, token…, done)
+POST {{base}}/api/v1/chat/stream
+Content-Type: application/json
+Accept: text/event-stream
+
+{
+  "question": "Quelle est la dose maximale de paracétamol chez l'adulte ?",
+  "medicament": "paracetamol"
+}
+
+### Suite de la même conversation (session_id de la requête « chat »)
+POST {{base}}/api/v1/chat/stream
+Content-Type: application/json
+Accept: text/event-stream
+
+{
+  "question": "Et pendant l'allaitement ?",
+  "medicament": "ibuprofene",
+  "session_id": "{{chat.response.body.session_id}}"
+}
+
+### Historique de la conversation
+GET {{base}}/api/v1/conversations/{{chat.response.body.session_id}}
+
+### Disponibilité en pharmacie
+GET {{base}}/api/v1/pharmacies/availability?medicament=ibuprofene
+
+### Disponibilité filtrée par ville (accents et majuscules acceptés)
+GET {{base}}/api/v1/pharmacies/availability?medicament=Paracétamol&ville=Sousse
+
+# ------------------------------------------------------------------ cas d'erreur (attendu : 422 / 404)
+
+### Question vide → 422
+POST {{base}}/api/v1/chat/stream
+Content-Type: application/json
+
+{ "question": "" }
+
+### Question trop longue (> 1000 caractères) → 422
+POST {{base}}/api/v1/chat
+Content-Type: application/json
+
+{ "question": "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Lorem ipsum dolor sit amet." }
+
+### Médicament inconnu (chat) → 422
+POST {{base}}/api/v1/chat/stream
+Content-Type: application/json
+
+{ "question": "Dose maximale par jour ?", "medicament": "aspirine" }
+
+### Médicament inconnu (disponibilité) → 422
+GET {{base}}/api/v1/pharmacies/availability?medicament=aspirine
+
+### session_id invalide → 422
+POST {{base}}/api/v1/chat
+Content-Type: application/json
+
+{ "question": "Dose maximale par jour ?", "session_id": "pas-un-uuid" }
+
+### Conversation inconnue → 404
+GET {{base}}/api/v1/conversations/00000000-0000-0000-0000-000000000000
