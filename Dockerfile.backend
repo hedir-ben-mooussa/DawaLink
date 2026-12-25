@@ -1,0 +1,70 @@
+# syntax=docker/dockerfile:1
+# Image du backend DawaLink (FastAPI + moteur RAG).
+#
+#   docker build -f Dockerfile.backend -t dawalink-backend .
+#
+# Les modèles Hugging Face (bge-m3, bge-reranker-base) ne sont PAS dans l'image : ils sont
+# téléchargés au premier démarrage dans HF_HOME=/models, à monter sur un volume pour les garder.
+
+ARG PYTHON_VERSION=3.12
+
+# ---------- builder : compile et installe les dépendances dans un venv ----------
+FROM python:${PYTHON_VERSION}-slim AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# torch CPU d'abord : sinon sentence-transformers tire la version CUDA (plusieurs Go).
+RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+# Dépendances d'exécution du backend uniquement (pas ruff, pytest, mypy…).
+COPY backend/requirements.txt /tmp/requirements.txt
+RUN pip install -r /tmp/requirements.txt \
+    # Allègement : tests embarqués et caches de bytecode ne servent pas à l'exécution.
+    && find /opt/venv -depth \( -name "__pycache__" -o -name "tests" -path "*/site-packages/*/tests" \) \
+         -type d -exec rm -rf {} + \
+    && find /opt/venv -name "*.pyc" -delete
+
+# ---------- image finale ----------
+FROM python:${PYTHON_VERSION}-slim AS runtime
+
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONUTF8=1 \
+    HF_HOME=/models \
+    TOKENIZERS_PARALLELISM=false
+
+RUN groupadd --system --gid ${APP_GID} dawalink \
+    && useradd --system --uid ${APP_UID} --gid ${APP_GID} --home-dir /app --shell /usr/sbin/nologin dawalink \
+    && mkdir -p /models /app \
+    && chown ${APP_UID}:${APP_GID} /models /app
+
+COPY --from=builder /opt/venv /opt/venv
+
+WORKDIR /app
+COPY --chown=${APP_UID}:${APP_GID} backend/app ./app
+
+USER ${APP_UID}:${APP_GID}
+
+# Cache des modèles : un volume nommé vide hérite du propriétaire (dawalink) de ce dossier.
+VOLUME ["/models"]
+
+EXPOSE 8000
+
+# Le premier démarrage charge (voire télécharge) bge-m3 et le reranker : start-period large.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
+    CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

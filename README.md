@@ -114,3 +114,80 @@ Le backend doit autoriser l'origine du frontend (`CORS_ORIGINS`, défaut `["http
 | Réponse en cours de streaming | Source ouverte (SourceDrawer) | Indicateurs |
 | --- | --- | --- |
 | ![Réponse en cours](docs/screenshots/streaming.png) | ![SourceDrawer](docs/screenshots/source-drawer.png) | ![Indicateurs](docs/screenshots/analytics.png) |
+
+## CI & Docker
+
+[![CI](https://github.com/hedir-ben-mooussa/DawaLink/actions/workflows/ci.yml/badge.svg)](https://github.com/hedir-ben-mooussa/DawaLink/actions/workflows/ci.yml)
+
+### Intégration continue (GitHub Actions)
+
+`.github/workflows/ci.yml` tourne à chaque pull request et à chaque push sur `main`. Il peut aussi
+être lancé à la main (*Run workflow*). Un nouveau push sur la même branche annule l'exécution en cours.
+
+| Job | Environnement | Vérifications |
+| --- | --- | --- |
+| **backend** (≤ 20 min) | Ubuntu, Python 3.12, cache pip, torch CPU | `ruff check .` · `ruff format --check .` · `mypy` (strict sur `backend/app`) · `pytest -q --cov --cov-report=term-missing` (échoue sous 80 % de couverture, `fail_under` dans `pyproject.toml`) |
+| **frontend** (≤ 15 min, si `frontend/package.json` existe) | Ubuntu, Node 20, cache npm | `npm ci` · `npm run lint` · `npx tsc --noEmit` · `npm run build` |
+
+La CI n'utilise **aucun secret**. Les tests n'appellent ni Mistral, ni Qdrant, ni PostgreSQL, ni Hugging
+Face (doublures et fixture qui bloque le réseau, voir `docs/rapport_tests.md`). Les tests `slow` (vrais
+modèles et PDF) et l'évaluation Ragas restent hors CI.
+
+### Images Docker
+
+Les deux Dockerfiles sont à la racine, et le contexte de build est le dépôt (`.dockerignore` exclut
+`.env`, `.git`, les venv, `node_modules`, `.next`, `data/raw`, `data/processed`, `docs` et les caches).
+
+```bash
+# Backend : multi-stage, torch CPU, dépendances d'exécution seules, utilisateur non root (UID 10001)
+docker build -f Dockerfile.backend -t dawalink-backend .
+
+# Frontend : Next.js standalone sur node:20-alpine, utilisateur non root (UID 10001)
+# NEXT_PUBLIC_API_URL est l'URL du backend vue par le navigateur ; elle est figée au build.
+docker build -f Dockerfile.frontend --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 -t dawalink-frontend .
+```
+
+Lancement, avec Qdrant et PostgreSQL démarrés par `docker compose up -d`. Le réseau du compose
+s'appelle `<dossier>_backend-net` (ici `projets_backend-net`, voir `docker network ls`). Dans un
+conteneur, `localhost` désigne le conteneur lui-même : les hôtes sont les noms de services `qdrant` et
+`db`.
+
+```bash
+docker volume create dawalink_models      # cache Hugging Face (HF_HOME=/models), hors de l'image
+
+docker run -d --name dawalink-backend --env-file .env \
+  -e QDRANT_HOST=qdrant \
+  -e DATABASE_URL=postgresql://<user>:<mot_de_passe>@db:5432/<base> \
+  --network projets_backend-net -v dawalink_models:/models -p 8000:8000 dawalink-backend
+
+docker run -d --name dawalink-frontend -p 3000:3000 dawalink-frontend
+```
+
+- Les modèles (bge-m3 et bge-reranker-base, environ 3,3 Go de poids) ne sont **pas** dans l'image. Ils sont
+  téléchargés au premier démarrage dans le volume `dawalink_models`, puis relus depuis ce volume aux
+  démarrages suivants. Pour éviter ce téléchargement, on peut copier un cache local dans le volume, en
+  donnant les fichiers à l'UID 10001.
+- `HEALTHCHECK` : `GET /health` toutes les 30 s, avec 300 s de grâce au démarrage (chargement des
+  modèles sur CPU). `docker ps` affiche `healthy` une fois l'API prête.
+- `docker stop` déclenche l'arrêt propre du lifespan (fermeture des clients Mistral, Qdrant et PostgreSQL).
+
+### Tailles mesurées (25/12/2026)
+
+| Image | Taille | Détail |
+| --- | ---: | --- |
+| `dawalink-backend` | **1,82 Go** | python:3.12-slim + venv de 1,3 Go, dont **torch 2.16 CPU : 797 Mo**, scipy 93 Mo, transformers 62 Mo, scikit-learn 27 Mo, numpy 45 Mo |
+| `dawalink-frontend` | **282 Mo** | node:20-alpine + serveur standalone Next.js 16 |
+
+L'objectif de la fiche (< 350 Mo pour le backend) **n'est pas atteignable avec torch** : la seule roue
+CPU de torch dépasse déjà 350 Mo une fois installée. Pistes, non implémentées :
+
+1. **ONNX Runtime à la place de torch** (environ 50 Mo). Exporter bge-m3 et bge-reranker-base en ONNX
+   (`optimum`), puis les servir par `onnxruntime` et `tokenizers`. Cela supprime torch,
+   sentence-transformers, transformers, scipy et scikit-learn ; l'image passerait autour de 250 à 300 Mo.
+2. **fastembed** (Qdrant) : embeddings et rerankers en ONNX, sans torch. À vérifier : que bge-m3 dense
+   et un cross-encoder équivalent au reranker sont disponibles, et que les scores ne bougent pas
+   (relancer `scripts/evaluate_rag.py`).
+3. **Quantification int8** des modèles ONNX : plus petit volume, inférence CPU plus rapide. La qualité
+   est à revalider sur le Golden Dataset.
+4. Ou sortir l'inférence dans un service séparé (Text Embeddings Inference). L'API redevient légère,
+   mais il y a un conteneur de plus.
