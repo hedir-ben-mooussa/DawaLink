@@ -5,7 +5,8 @@
 - Un RCP est structuré en rubriques numérotées (4.2 Posologie, 4.6 Grossesse...).
   Une question de pharmacien correspond presque toujours à une rubrique :
   on coupe d'abord aux titres, puis chaque rubrique en morceaux.
-- Taille : 512 tokens, chevauchement 64 tokens (benchmark 512 vs 256 : voir benchmark_chunking.md).
+- Taille : 1024 tokens, chevauchement 128 tokens, retenus après le benchmark 256 / 512 / 1024
+  (voir « Choix final » et benchmark_chunking.md). Les mesures ci-dessous sont faites en 512 / 64.
 - Les tableaux de posologie restent entiers en Markdown ; un tableau trop long est coupé
   par lignes en répétant l'en-tête.
 
@@ -49,8 +50,9 @@ gardé, mêmes rubriques, 426 chunks (l'oméprazole RCP a moins de tableaux dét
 
 ### Anomalies restantes
 
-- **ibuprofene_notice.pdf est une copie du RCP** : même texte que ibuprofene_rcp.pdf
-  (d'où les rubriques 4.1 à 12 d'un RCP). À remplacer par la vraie notice (Nour).
+- ~~ibuprofene_notice.pdf est une copie du RCP~~ : **résolu**, la vraie notice a remplacé la copie
+  (26 chunks en 512 / 64, rubriques 1 à 6) ; la ligne ibuprofene_notice du tableau ci-dessus date
+  d'avant ce remplacement.
 - Titres de notice coupés sans mot de liaison final (« 1. QU’EST-CE QUE OMEPRAZOLE CRISTERS
   LAB 20 mg, gélule ») : le nom de la rubrique reste tronqué, sans effet sur le découpage.
 
@@ -87,30 +89,82 @@ avec de vraies lignes tirées des PDF (adresses, sommaire, liste amoxicilline).
 
 ## Ingestion
 
-Ingestion complète dans Qdrant (v1.12.4, `docker compose up -d qdrant`) avec `scripts/ingest.py --recreate`,
-une collection après l'autre. Embeddings `BAAI/bge-m3` sur CPU (dimension 1024, distance Cosine),
-Python 3.12.
+Ingestion complète du corpus (10 PDF de `data/raw/`, dont la vraie notice de l'ibuprofène) dans
+Qdrant (v1.12.4, `docker compose up -d qdrant`) avec `scripts/ingest.py --recreate`, une collection
+après l'autre, chacune précédée d'un `--dry-run`. Embeddings `BAAI/bge-m3` sur CPU (dimension 1024,
+distance Cosine), Python 3.12.10, torch 2.16 (CPU), sentence-transformers 6.3.
 
-| Collection | Réglage (chunk-size / overlap) | Points | Durée |
+| Collection | Réglage (chunk-size / overlap) | Points (= dry-run) | Durée |
 | --- | --- | ---: | ---: |
-| dawalink_notices | 512 / 64 | 382 | 581 s (9 min 41 s) |
-| dawalink_notices_256 | 256 / 32 | 505 | 408 s (6 min 48 s) |
-| dawalink_notices_1024 | 1024 / 128 | 337 | 689 s (11 min 29 s) |
+| dawalink_notices | 512 / 64 | 408 | 2 538 s (42 min 18 s) |
+| dawalink_notices_256 | 256 / 32 | 550 | 8 483 s (2 h 21 min) |
+| dawalink_notices_1024 | 1024 / 128 | 357 | 3 889 s (1 h 4 min 49 s) |
 
-- Corpus : 9 PDF sur 10. **ibuprofene_notice.pdf est exclue** tant que la vraie notice n'a pas
-  remplacé la copie du RCP (voir « Anomalies restantes »). Les 9 autres PDF ont été copiés dans un
-  dossier temporaire hors du dépôt et passés avec `--raw-dir`.
-- Pour chaque collection, le nombre de points est égal au total du dry-run. Chaque point a le payload
-  complet, et `doc_id`, `medicament` et `category` sont en minuscules, y compris pour les fichiers
-  nommés en majuscules (`AMOXICILLINE_Notice.pdf` → `amoxicilline_notice`).
-- Idempotence : relancer `--pdf paracetamol_rcp.pdf` sans `--recreate` sur `dawalink_notices`
-  laisse le total à 382 points (46 pour ce document).
+Chunks par PDF :
+
+| PDF | 512 / 64 | 256 / 32 | 1024 / 128 |
+| --- | ---: | ---: | ---: |
+| amoxicilline_notice.pdf | 23 | 34 | 19 |
+| amoxicilline_rcp.pdf | 60 | 73 | 56 |
+| ibuprofene_notice.pdf | 26 | 45 | 20 |
+| ibuprofene_rcp.pdf | 57 | 77 | 48 |
+| metformine_notice.pdf | 20 | 31 | 16 |
+| metformine_rcp.pdf | 51 | 62 | 47 |
+| omeprazole_notice.pdf | 30 | 43 | 21 |
+| omeprazole_rcp.pdf | 74 | 99 | 66 |
+| paracetamol_notice.pdf | 21 | 31 | 19 |
+| paracetamol_rcp.pdf | 46 | 55 | 45 |
+| **Total** | **408** | **550** | **357** |
+
+- Aucun PDF en erreur. Pour chaque collection, le nombre de points est égal au total du dry-run ;
+  les 10 `doc_id` sont présents, chaque point a le payload complet (12 champs, voir plus haut) avec
+  `doc_id` en minuscules, et les index `medicament`, `category`, `rubrique_num`, `doc_id` existent.
+- Les durées ne sont pas comparables entre elles : celle de 512/64 inclut le premier téléchargement
+  de bge-m3 (2,6 Go), et le PC s'est mis en veille ou a été bridé pendant les deux suivantes. À
+  l'étape précédente (9 PDF, même machine), il fallait 7 à 12 min par collection.
 - Contrôle de recherche (512/64, filtre `medicament = ibuprofene`) : « L'ibuprofène est-il autorisé
-  pendant la grossesse ? » renvoie la rubrique 4.6 du RCP en premier (score 0,688).
+  pendant la grossesse ? » renvoie la rubrique 4.6 du RCP en premier (score 0,688), puis 4.4 du RCP,
+  et la rubrique 2 de la notice aux rangs 4 et 5.
 
-Quand la vraie notice de l'ibuprofène sera dans `data/raw/`, l'ajouter à chaque collection
-(sans `--recreate`) :
+## Choix final
 
-```bash
-python scripts/ingest.py --collection <nom> --chunk-size <N> --chunk-overlap <O> --pdf ibuprofene_notice.pdf
-```
+Benchmark `scripts/benchmark_chunking.py` sur le Golden Dataset (`data/golden/golden_dataset.jsonl`,
+30 questions, 6 par médicament), top-5 avec filtre `medicament` ; détail dans `benchmark_chunking.md`.
+
+| Collection | Réglage | Points | Recall@1 | Recall@3 | Recall@5 | MRR | Recherche |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| dawalink_notices | 512 / 64 | 408 | 83,3 % | 90,0 % | 93,3 % | 0,869 | 24,4 ms |
+| dawalink_notices_256 | 256 / 32 | 550 | 86,7 % | 90,0 % | 90,0 % | 0,883 | 17,5 ms |
+| dawalink_notices_1024 | 1024 / 128 | 357 | 86,7 % | 93,3 % | **96,7 %** | **0,896** | 24,6 ms |
+
+Les trois réglages atteignent l'objectif de la fiche de cadrage (Recall@5 ≥ 80 %).
+
+**Réglage retenu : 1024 / 128 (`dawalink_notices_1024`).** C'est le meilleur sur les deux critères :
+Recall@5 de 96,7 % (29 questions sur 30) et MRR de 0,896. Les rubriques d'un RCP (contre-indications,
+surdosage…) tiennent souvent dans un seul chunk de 1024 tokens, ce qui évite qu'une rubrique soit
+diluée en plusieurs petits morceaux concurrencés par des rubriques voisines.
+
+Questions ratées (aucune rubrique attendue dans le top-5) :
+
+| Id | Question | Attendu | Ratée par |
+| --- | --- | --- | --- |
+| q008 | Un patient qui a déjà fait un ulcère de l'estomac peut-il prendre de l'ibuprofène ? | ibuprofene_notice 2, ibuprofene_rcp 4.3 | 256 |
+| q021 | Dans quels cas ne faut-il jamais donner d'oméprazole ? | omeprazole_notice 2, omeprazole_rcp 4.3 | 256, 512 |
+| q028 | Que risque un patient qui a avalé une grosse quantité de metformine ? | metformine_rcp 4.9 | 256, 512, 1024 |
+
+- q028 est ratée partout : la question ne contient ni « surdosage » ni « dose excessive », et la
+  recherche renvoie 4.4 (mises en garde, acidose lactique), 4.6 et 4.8, qui parlent du même risque.
+  Un mot-clé exact (BM25) ou un reranker devrait la récupérer.
+- q021 : « ne jamais donner » ne ressemble pas à « contre-indications » ; seule la version 1024 met
+  4.3 dans le top-5.
+
+Limites et suite :
+
+- 30 questions seulement : une question vaut 3,3 points de Recall. L'écart entre 512 et 1024 tient
+  à une question (q021) ; à revalider quand le Golden Dataset grandira.
+- Des chunks de 1024 tokens envoient jusqu'à ~5 000 tokens de contexte au LLM pour un top-5 ;
+  à surveiller (coût, latence) en S3. Si c'est trop, 512 / 64 reste au-dessus de l'objectif (93,3 %).
+- Pistes S3 pour q028 et la précision au rang 1 : recherche hybride (bge-m3 dense + BM25 ou sparse),
+  puis reranker (par ex. `BAAI/bge-reranker-v2-m3`) sur un top-20.
+- La configuration (`.env`, `scripts/config.py`) pointe encore sur `dawalink_notices` (512 / 64) :
+  à basculer sur `dawalink_notices_1024` (1024 / 128) lors du branchement du backend.
