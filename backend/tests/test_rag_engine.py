@@ -9,7 +9,7 @@ from fakes import FakeLLM, FakeRetriever, KeywordCrossEncoder, payload
 import app.services.llm as llm_module
 from app.core.config import Settings
 from app.services.embeddings import SentenceTransformerEmbedder
-from app.services.llm import REFUSAL
+from app.services.llm import REFUSAL, GroqLLM, MistralLLM
 from app.services.rag_engine import RAGEngine
 from app.services.reranker import Reranker, load_cross_encoder
 from app.services.retrieval import Candidate
@@ -152,23 +152,40 @@ def fake_models(monkeypatch):
     )
     monkeypatch.setattr(qdrant_client, "QdrantClient", lambda host, port: qdrant)
     monkeypatch.setattr(llm_module, "create_mistral_client", lambda key, timeout: ("mistral", key, timeout))
+    monkeypatch.setattr(
+        llm_module, "create_openai_client", lambda key, url, timeout: ("groq", key, url, timeout)
+    )
     return qdrant
 
 
-def test_from_settings_builds_retriever_reranker_and_llm(fake_models):
-    settings = Settings(_env_file=None, mistral_api_key="clé", final_top_k=3, rerank_min_score=0.2)
+def test_from_settings_builds_retriever_reranker_and_groq_llm(fake_models):
+    settings = Settings(
+        _env_file=None, groq_api_key="clé", rerank_enabled=True, final_top_k=3, rerank_min_score=0.2
+    )
     eng = RAGEngine.from_settings(settings)
     assert eng.retriever.client is fake_models and len(eng.retriever.bm25) == 1
     assert eng.retriever.embedder.dimension == 3
     assert eng.reranker.model.max_length == 512
-    assert eng.llm.client == ("mistral", "clé", 60.0) and eng.llm.model == "mistral-small-latest"
+    assert isinstance(eng.llm, GroqLLM) and eng.llm.model == "openai/gpt-oss-120b"
+    assert eng.llm.client == ("groq", "clé", "https://api.groq.com/openai/v1", 60.0)
+    assert eng.llm.reasoning_effort == "low"
     assert (eng.final_top_k, eng.rerank_min_score, eng.rerank_candidates) == (3, 0.2, 20)
 
 
+def test_from_settings_without_reranker_by_default_and_with_mistral(fake_models):
+    settings = Settings(_env_file=None, llm_provider="mistral", mistral_api_key="clé")
+    eng = RAGEngine.from_settings(settings)
+    assert eng.reranker is None
+    assert isinstance(eng.llm, MistralLLM) and eng.llm.client == ("mistral", "clé", 60.0)
+    assert eng.llm.model == "mistral-small-latest"
+
+
 def test_from_settings_without_llm_or_without_key(fake_models):
-    assert RAGEngine.from_settings(Settings(_env_file=None, mistral_api_key=None), with_llm=False).llm is None
+    assert RAGEngine.from_settings(Settings(_env_file=None), with_llm=False).llm is None
+    with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
+        RAGEngine.from_settings(Settings(_env_file=None, groq_api_key=""))
     with pytest.raises(RuntimeError, match="MISTRAL_API_KEY"):
-        RAGEngine.from_settings(Settings(_env_file=None, mistral_api_key=""))
+        RAGEngine.from_settings(Settings(_env_file=None, llm_provider="mistral", mistral_api_key=""))
 
 
 def test_embedder_and_cross_encoder_loaders(fake_models):

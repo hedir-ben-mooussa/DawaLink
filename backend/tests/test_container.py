@@ -33,7 +33,7 @@ async def test_close_services_tolerates_missing_components_and_errors(caplog):
     services.qdrant = MagicMock(close=MagicMock(side_effect=RuntimeError("déjà fermé")))
     with caplog.at_level(logging.WARNING, logger="dawalink"):
         await close_services(services)  # ne lève pas
-    assert "Fermeture du client Mistral" in caplog.text and "Fermeture du client Qdrant" in caplog.text
+    assert "Fermeture du client LLM" in caplog.text and "Fermeture du client Qdrant" in caplog.text
 
 
 # --------------------------------------------------------------------------- chargement au démarrage
@@ -56,12 +56,12 @@ def from_settings(monkeypatch):
 
 
 async def test_load_services_without_key_and_without_database(from_settings, caplog):
-    settings = Settings(_env_file=None, mistral_api_key=None, database_url=None)
+    settings = Settings(_env_file=None, groq_api_key=None, database_url=None)
     with caplog.at_level(logging.WARNING, logger="dawalink"):
         services = await load_services(settings)
     assert from_settings.calls == [False]
     assert services.qdrant == "qdrant" and services.bm25_chunks == 3 and services.db_engine is None
-    assert "MISTRAL_API_KEY absente" in caplog.text and "DATABASE_URL absente" in caplog.text
+    assert "GROQ_API_KEY absente" in caplog.text and "DATABASE_URL absente" in caplog.text
 
 
 async def test_load_services_creates_engine_and_tables(from_settings, monkeypatch):
@@ -69,7 +69,7 @@ async def test_load_services_creates_engine_and_tables(from_settings, monkeypatc
     create_tables = AsyncMock()
     monkeypatch.setattr(db_session_module, "create_engine", lambda url: engine)
     monkeypatch.setattr(db_session_module, "create_tables", create_tables)
-    settings = Settings(_env_file=None, mistral_api_key="k", database_url="postgresql://u:p@h/db")
+    settings = Settings(_env_file=None, groq_api_key="k", database_url="postgresql://u:p@h/db")
     services = await load_services(settings)
     assert from_settings.calls == [True]
     assert services.db_engine is engine and services.sessionmaker is not None
@@ -79,7 +79,7 @@ async def test_load_services_creates_engine_and_tables(from_settings, monkeypatc
 async def test_load_services_survives_table_creation_failure(from_settings, monkeypatch, caplog):
     monkeypatch.setattr(db_session_module, "create_engine", lambda url: MagicMock())
     monkeypatch.setattr(db_session_module, "create_tables", AsyncMock(side_effect=OSError("refusé")))
-    settings = Settings(_env_file=None, mistral_api_key="k", database_url="postgresql://u:p@h/db")
+    settings = Settings(_env_file=None, groq_api_key="k", database_url="postgresql://u:p@h/db")
     with caplog.at_level(logging.WARNING, logger="dawalink"):
         services = await load_services(settings)
     assert services.sessionmaker is not None  # le chat fonctionne, sans historique
@@ -91,7 +91,7 @@ async def test_load_services_can_skip_table_creation(from_settings, monkeypatch)
     monkeypatch.setattr(db_session_module, "create_engine", lambda url: MagicMock())
     monkeypatch.setattr(db_session_module, "create_tables", create_tables)
     settings = Settings(
-        _env_file=None, mistral_api_key="k", database_url="postgresql://h/db", db_create_tables=False
+        _env_file=None, groq_api_key="k", database_url="postgresql://h/db", db_create_tables=False
     )
     await load_services(settings)
     create_tables.assert_not_awaited()

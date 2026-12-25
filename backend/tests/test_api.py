@@ -33,11 +33,11 @@ async def test_health_ok(client, qdrant):
     response = await client.get("/health")
     body = response.json()
     assert response.status_code == 200
-    assert body["status"] == "ok" and body["version"] == "0.4.0"
+    assert body["status"] == "ok" and body["version"] == "0.5.0"
     assert body["qdrant"] == {"ok": True, "detail": None, "collection": "test_collection", "points": 357}
     assert body["postgres"]["ok"] is True
-    assert body["models"]["llm"] == "mistral-small-latest"
-    assert body["models"]["reranker"] == "BAAI/bge-reranker-base"
+    assert body["models"]["llm"] == "openai/gpt-oss-120b"
+    assert body["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
     qdrant.count.assert_called_once_with("test_collection", exact=True)
 
 
@@ -321,7 +321,8 @@ def test_settings_async_database_url(monkeypatch):
         (SimpleNamespace(status_code=401), "refuse la clé API (HTTP 401)"),
         (SimpleNamespace(status_code=403), "refuse la clé API (HTTP 403)"),
         (SimpleNamespace(raw_response=SimpleNamespace(status_code=402)), "abonnement actif (HTTP 402)"),
-        (SimpleNamespace(status_code=429), "saturé (HTTP 429)"),
+        (SimpleNamespace(status_code=429), "Limite de débit du service de génération atteinte (HTTP 429)"),
+        (SimpleNamespace(status_code=400), "a refusé la requête (HTTP 400)"),
         (TimeoutError(), "n'a pas répondu à temps"),
         (RuntimeError("secret interne"), "est indisponible"),
     ],
@@ -331,14 +332,14 @@ def test_llm_error_message_is_readable_and_hides_details(exc, expected):
     assert expected in message and "secret" not in message
 
 
-async def test_without_mistral_key_stream_sends_error_and_chat_is_503():
+async def test_without_llm_key_stream_sends_error_and_chat_is_503():
     services = make_services()
     services.rag.llm = None
     async with client_for(create_app(services)) as client:
         events = parse_sse((await client.post("/api/v1/chat/stream", json=QUESTION)).text)
         response = await client.post("/api/v1/chat", json=QUESTION)
     assert [e["type"] for e in events] == ["status", "error"]
-    assert "MISTRAL_API_KEY" in events[-1]["message"]
+    assert "GROQ_API_KEY absente" in events[-1]["message"]
     assert response.status_code == 503
     services.session.commit.assert_not_awaited()  # rien n'est enregistré
 

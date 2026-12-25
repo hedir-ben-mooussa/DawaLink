@@ -6,6 +6,7 @@ import pytest
 from rag_fakes import StreamingLLM, fake_engine, make_settings, write_golden
 
 import evaluate_rag
+from app.core.config import Settings
 from app.services.retrieval import Candidate
 from benchmark_chunking import GoldenQuestion, load_golden
 from evaluate_rag import (
@@ -104,15 +105,11 @@ async def test_with_retries_reraises_other_errors_and_exhausted_quota():
         await with_retries(quota, retries=2, sleep=no_sleep, log=lambda s: None)
 
 
-def test_select_questions_balances_medicaments():
-    qs = [
-        GoldenQuestion(f"q{i:02d}", "?", frozenset({("x", "1")}), med)
-        for i, med in enumerate(["a", "a", "a", "b", "b", "c"])
-    ]
-    selected = select_questions(qs, 4)
-    assert [q.medicament for q in selected].count("a") == 2
-    assert {q.medicament for q in selected} == {"a", "b", "c"}
+def test_select_questions_slices_golden_order():
+    qs = [GoldenQuestion(f"q{i:02d}", "?", frozenset({("x", "1")}), "a") for i in range(6)]
     assert select_questions(qs, None) == qs
+    assert [q.id for q in select_questions(qs, 2, start=3)] == ["q03", "q04"]
+    assert [q.id for q in select_questions(qs, None, start=4)] == ["q04", "q05"]
 
 
 def test_format_tables_contains_modes():
@@ -211,13 +208,16 @@ async def test_evaluate_retrieval_only_and_skip_ragas(tmp_path):
     assert len(no_ragas.generation) == 2 and no_ragas.ragas == {}
 
 
-def test_build_ragas_metrics_uses_mistral_as_judge(monkeypatch):
+def test_build_ragas_metrics_uses_provider_endpoint_as_judge(monkeypatch):
     _ragas_modules(monkeypatch)
-    metrics = build_ragas_metrics(make_settings(), FakeVectors(), "mistral-large-latest")
+    metrics = build_ragas_metrics(make_settings(), FakeVectors(), "openai/gpt-oss-20b")
     assert set(metrics) == {"faithfulness", "answer_relevancy", "context_precision", "context_recall"}
-    assert metrics["faithfulness"].llm == ("juge", "mistral-large-latest", "https://api.mistral.ai/v1")
-    with pytest.raises(RuntimeError, match="MISTRAL_API_KEY"):
-        build_ragas_metrics(make_settings().model_copy(update={"mistral_api_key": None}), FakeVectors(), "m")
+    assert metrics["faithfulness"].llm == ("juge", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1")
+    mistral = Settings(_env_file=None, llm_provider="mistral", mistral_api_key="k")
+    judge = build_ragas_metrics(mistral, FakeVectors(), "mistral-small-latest")["context_recall"].llm
+    assert judge == ("juge", "mistral-small-latest", "https://api.mistral.ai/v1")
+    with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
+        build_ragas_metrics(make_settings().model_copy(update={"groq_api_key": None}), FakeVectors(), "m")
 
 
 class FakeVectors:
@@ -280,3 +280,119 @@ async def test_with_retries_without_any_attempt_is_a_programming_error():
 
     with pytest.raises(AssertionError, match="inaccessible"):
         await with_retries(call, retries=-1)
+
+
+# ------------------------------------------------------------- quotas journaliers et reprise (JSONL)
+
+
+class DailyLimit(Exception):
+    status_code = 429
+
+    def __str__(self):
+        return "Rate limit reached for model `openai/gpt-oss-20b` on tokens per day (TPD): Limit 200000"
+
+
+def test_is_daily_limit_follows_wrapped_causes():
+    assert evaluate_rag.is_daily_limit(DailyLimit())
+    assert not evaluate_rag.is_daily_limit(HTTPError(429))
+    try:
+        try:
+            raise DailyLimit()
+        except DailyLimit as inner:
+            raise RuntimeError("instructor : échec") from inner
+    except RuntimeError as wrapped:
+        assert evaluate_rag.is_daily_limit(wrapped)
+    assert evaluate_rag.is_daily_limit_text("429 rate limit per day: x")
+    assert not evaluate_rag.is_daily_limit_text("ValueError: juge indisponible")
+
+
+async def test_with_retries_stops_immediately_on_daily_limit():
+    calls = []
+
+    async def call():
+        calls.append(1)
+        raise DailyLimit()
+
+    async def no_sleep(_s):
+        raise AssertionError("pas de pause pour un quota journalier")
+
+    with pytest.raises(evaluate_rag.DailyLimitError):
+        await with_retries(call, sleep=no_sleep, log=lambda _m: None)
+    assert calls == [1]
+
+
+async def test_evaluate_writes_jsonl_and_resumes(monkeypatch, tmp_path):
+    _ragas_modules(monkeypatch)
+    questions = load_golden(write_golden(tmp_path / "g.jsonl"))
+    jsonl = tmp_path / "eval.jsonl"
+    cfg = EvalConfig(pause=0, jsonl=jsonl, limit=1)
+    first = await evaluate(fake_engine(), make_settings(), questions, cfg, log=lambda _m: None)
+    assert [r["id"] for r in first.generation] == ["q001"]
+    assert [json.loads(line)["id"] for line in jsonl.read_text(encoding="utf-8").splitlines()] == ["q001"]
+
+    logs: list[str] = []
+    llm = StreamingLLM()
+    engine = fake_engine(llm)
+    second = await evaluate(
+        engine, make_settings(), questions, EvalConfig(pause=0, jsonl=jsonl), log=logs.append
+    )
+    assert [r["id"] for r in second.generation] == ["q001", "q002"]
+    assert any("1 questions à traiter sur 2 (1 déjà faites)" in m for m in logs)
+    assert second.ragas["faithfulness"]["n"] == 2 and second.stopped is None
+    assert len(jsonl.read_text(encoding="utf-8").splitlines()) == 2
+
+    redo = await evaluate(
+        fake_engine(), make_settings(), questions, EvalConfig(pause=0, jsonl=jsonl, resume=False, start=1),
+        log=lambda _m: None,
+    )  # fmt: skip
+    assert [r["id"] for r in redo.generation] == ["q002"]
+
+
+async def test_evaluate_stops_on_daily_limit_of_the_generator(tmp_path):
+    questions = load_golden(write_golden(tmp_path / "g.jsonl"))
+    engine = fake_engine(StreamingLLM(fail=DailyLimit()))
+    report = await evaluate(engine, make_settings(), questions, EvalConfig(pause=0, skip_ragas=True),
+                            log=lambda _m: None)  # fmt: skip
+    assert report.remaining == ["q001", "q002"] and "tokens per day" in report.stopped
+    assert report.generation == [] and "2 questions restantes" in format_tables(report)
+
+
+async def test_evaluate_stops_when_the_judge_hits_its_daily_limit(monkeypatch, tmp_path):
+    _ragas_modules(monkeypatch)
+    collections = sys.modules["ragas.metrics.collections"]
+
+    async def daily(self, **kwargs):
+        raise DailyLimit()
+
+    monkeypatch.setattr(collections.ContextPrecision, "ascore", daily)
+    questions = load_golden(write_golden(tmp_path / "g.jsonl"))
+    jsonl = tmp_path / "eval.jsonl"
+    report = await evaluate(fake_engine(), make_settings(), questions, EvalConfig(pause=0, jsonl=jsonl),
+                            log=lambda _m: None)  # fmt: skip
+    assert report.remaining == ["q001", "q002"] and not jsonl.exists()
+
+
+def test_main_returns_3_when_stopped_by_daily_limit(monkeypatch, tmp_path):
+    monkeypatch.setattr(evaluate_rag, "get_settings", make_settings)
+    monkeypatch.setattr(
+        evaluate_rag.RAGEngine,
+        "from_settings",
+        staticmethod(lambda s, with_llm: fake_engine(StreamingLLM(fail=DailyLimit()))),
+    )
+    argv = ["--golden", str(write_golden(tmp_path / "g.jsonl")), "--skip-ragas", "--pause", "0",
+            "--output", str(tmp_path / "eval.json")]  # fmt: skip
+    assert evaluate_rag.main(argv) == 3
+
+
+def test_parse_args_rejects_negative_start(capsys):
+    with pytest.raises(SystemExit):
+        evaluate_rag.parse_args(["--start", "-1"])
+    assert "--start" in capsys.readouterr().err
+
+
+def test_is_complete():
+    full = {"ragas": {"scores": dict.fromkeys(evaluate_rag.RAGAS_METRICS, 0.5)}}
+    assert evaluate_rag.is_complete(full, with_ragas=True)
+    assert not evaluate_rag.is_complete({"ragas": {"scores": {"faithfulness": 1.0}}}, with_ragas=True)
+    assert evaluate_rag.is_complete({"answer": "x"}, with_ragas=False)
+    assert not evaluate_rag.is_complete({"error": "x"}, with_ragas=False)

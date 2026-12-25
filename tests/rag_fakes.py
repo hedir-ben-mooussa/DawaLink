@@ -79,7 +79,7 @@ def fake_engine(llm: StreamingLLM | None = None) -> RAGEngine:
 
 
 def make_settings() -> Settings:
-    return Settings(_env_file=None, mistral_api_key="clé-de-test", qdrant_collection_name="test_collection")
+    return Settings(_env_file=None, groq_api_key="clé-de-test", qdrant_collection_name="test_collection")
 
 
 def write_golden(path: Path) -> Path:

@@ -35,7 +35,7 @@ warn_unreachable = true
 [[tool.mypy.overrides]]
 module = [
     "config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking", "check_golden",
-    "build_golden_json", "rag_hybrid_poc", "evaluate_rag", "preview_chunks",
+    "build_golden_json", "rag_hybrid_poc", "evaluate_rag", "preview_chunks", "compare_rerankers",
 ]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
@@ -57,4 +57,4 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking", "check_golden", "build_golden_json", "rag_hybrid_poc", "evaluate_rag", "preview_chunks", "app"]
+known-first-party = ["config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking", "check_golden", "build_golden_json", "rag_hybrid_poc", "evaluate_rag", "preview_chunks", "compare_rerankers", "app"]

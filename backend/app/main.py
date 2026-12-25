@@ -5,8 +5,8 @@ Lancement (depuis la racine du dépôt) :
 ou depuis backend/ (conteneur) :
     uvicorn app.main:app
 
-Le lifespan charge UNE fois bge-m3, le reranker, l'index BM25, le client Qdrant, le client Mistral
-et le moteur SQLAlchemy, puis les ferme à l'arrêt. Swagger : /docs.
+Le lifespan charge UNE fois bge-m3, le reranker (si RERANK_ENABLED), l'index BM25, le client Qdrant,
+le client LLM et le moteur SQLAlchemy, puis les ferme à l'arrêt. Swagger : /docs.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ from app.services.container import AppServices, close_services, load_services
 logger = logging.getLogger("dawalink")
 
 DESCRIPTION = """Assistant RAG pour pharmaciens : recherche hybride (bge-m3 + BM25, fusion RRF),
-reranking cross-encoder, réponse citée par Mistral en streaming SSE, historique PostgreSQL,
-disponibilité en pharmacie.
+reranking cross-encoder optionnel, réponse citée par le LLM (Groq ou Mistral) en streaming SSE,
+historique PostgreSQL, disponibilité en pharmacie.
 
 **Ne remplace pas l'avis d'un professionnel de santé.**"""
 

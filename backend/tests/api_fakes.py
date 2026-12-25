@@ -114,7 +114,7 @@ def mock_session() -> MagicMock:
 
 
 def make_services(llm=None, *, with_db=True, qdrant=None, db_engine=None, rag_candidates=None) -> AppServices:
-    settings = Settings(_env_file=None, mistral_api_key="test", qdrant_collection_name="test_collection")
+    settings = Settings(_env_file=None, groq_api_key="test", qdrant_collection_name="test_collection")
     rag = RAGEngine(
         FakeRetriever(candidates() if rag_candidates is None else rag_candidates),
         Reranker(KeywordCrossEncoder("grossesse")),

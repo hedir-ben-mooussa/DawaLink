@@ -190,9 +190,9 @@ class QdrantStatus(ComponentStatus):
 
 class ModelsStatus(BaseModel):
     embedding: str | None = Field(default=None, description="Modèle d'embeddings chargé.")
-    reranker: str | None = Field(default=None, description="Cross-encoder chargé.")
+    reranker: str | None = Field(default=None, description="Cross-encoder (None : désactivé).")
     bm25_chunks: int | None = Field(default=None, description="Chunks dans l'index BM25.")
-    llm: str | None = Field(default=None, description="Modèle Mistral (None : clé absente).")
+    llm: str | None = Field(default=None, description="Modèle LLM (Groq ou Mistral ; None : clé absente).")
 
 
 class HealthDTO(BaseModel):
@@ -201,14 +201,14 @@ class HealthDTO(BaseModel):
             "examples": [
                 {
                     "status": "ok",
-                    "version": "0.4.0",
+                    "version": "0.5.0",
                     "qdrant": {"ok": True, "collection": "dawalink_notices_1024", "points": 357},
                     "postgres": {"ok": True},
                     "models": {
                         "embedding": "BAAI/bge-m3",
                         "reranker": "BAAI/bge-reranker-base",
                         "bm25_chunks": 357,
-                        "llm": "mistral-small-latest",
+                        "llm": "openai/gpt-oss-120b",
                     },
                 }
             ]
