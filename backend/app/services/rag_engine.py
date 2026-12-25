@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 from app.models import Citation, Latencies, RAGAnswer, RetrievalResult, StreamEvent
-from app.services.llm import REFUSAL, build_messages
+from app.services.llm import LLM, REFUSAL, build_messages
 from app.services.retrieval import Candidate, RetrievalOutput
 
 if TYPE_CHECKING:
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     from app.core.config import Settings
     from app.services.reranker import RerankOutput
+    from app.services.retrieval import HybridRetriever
 
 
 class Retriever(Protocol):
@@ -42,12 +43,6 @@ class Retriever(Protocol):
 
 class RerankerLike(Protocol):
     def rerank(self, question: str, candidates: Sequence[Candidate], top_k: int = 5) -> RerankOutput: ...
-
-
-class LLM(Protocol):
-    async def complete(self, messages: list[dict[str, str]]) -> str: ...
-
-    def stream(self, messages: list[dict[str, str]]) -> AsyncGenerator[str, None]: ...
 
 
 @dataclass
@@ -61,6 +56,24 @@ class RetrievalTrace:
     citations: list[Citation]
     latencies: Latencies
     timings_ms: dict[str, float] = field(default_factory=dict)
+
+
+def build_retriever(settings: Settings) -> HybridRetriever:
+    """Recherche hybride réelle : client Qdrant, bge-m3, index BM25 construit depuis la collection."""
+    from qdrant_client import QdrantClient
+
+    from app.services.embeddings import SentenceTransformerEmbedder
+    from app.services.retrieval import HybridRetriever
+
+    client = QdrantClient(host=settings.qdrant_host, port=settings.qdrant_rest_port)
+    return HybridRetriever(
+        client,
+        settings.qdrant_collection_name,
+        SentenceTransformerEmbedder(settings.embedding_model_name),
+        dense_top_k=settings.dense_top_k,
+        sparse_top_k=settings.sparse_top_k,
+        rrf_k=settings.rrf_k,
+    )
 
 
 def _ms_since(started: float) -> float:
@@ -86,34 +99,15 @@ class RAGEngine:
 
     @classmethod
     def from_settings(cls, settings: Settings, with_llm: bool = True) -> RAGEngine:
-        """Charge les vrais composants : bge-m3, Qdrant + BM25, cross-encoder, client Mistral."""
-        from qdrant_client import QdrantClient
-
-        from app.services.embeddings import SentenceTransformerEmbedder
-        from app.services.llm import MistralLLM, create_mistral_client
+        """Charge les vrais composants : bge-m3, Qdrant + BM25, cross-encoder (si RERANK_ENABLED), LLM."""
+        from app.services.llm import create_llm
         from app.services.reranker import Reranker, load_cross_encoder
-        from app.services.retrieval import HybridRetriever
 
-        client = QdrantClient(host=settings.qdrant_host, port=settings.qdrant_rest_port)
-        retriever = HybridRetriever(
-            client,
-            settings.qdrant_collection_name,
-            SentenceTransformerEmbedder(settings.embedding_model_name),
-            dense_top_k=settings.dense_top_k,
-            sparse_top_k=settings.sparse_top_k,
-            rrf_k=settings.rrf_k,
-        )
-        reranker = Reranker(load_cross_encoder(settings.reranker_model_name))
-        llm = None
-        if with_llm:
-            if settings.mistral_api_key is None or not settings.mistral_api_key.get_secret_value():
-                raise RuntimeError("MISTRAL_API_KEY absente : définissez-la dans .env")
-            llm = MistralLLM(
-                create_mistral_client(settings.mistral_api_key.get_secret_value(), settings.llm_timeout_s),
-                model=settings.llm_model,
-                temperature=settings.llm_temperature,
-                max_tokens=settings.llm_max_tokens,
-            )
+        retriever = build_retriever(settings)
+        reranker = None
+        if settings.rerank_enabled:
+            reranker = Reranker(load_cross_encoder(settings.reranker_model_name))
+        llm = create_llm(settings) if with_llm else None
         return cls(
             retriever,
             reranker,

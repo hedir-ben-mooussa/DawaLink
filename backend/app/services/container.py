@@ -1,6 +1,6 @@
 """Services partagés par l'application, chargés UNE fois au démarrage (lifespan) et fermés à l'arrêt.
 
-- moteur RAG : bge-m3, index BM25 (scroll Qdrant), cross-encoder, client Mistral ;
+- moteur RAG : bge-m3, index BM25 (scroll Qdrant), cross-encoder (si activé), client LLM (Groq/Mistral) ;
 - client Qdrant (synchrone, appelé via asyncio.to_thread) ;
 - moteur SQLAlchemy async + fabrique de sessions ; création des tables du backend.
 
@@ -42,13 +42,15 @@ class AppServices:
 
 async def load_services(settings: Settings) -> AppServices:
     """Charge modèles, index et clients. Une erreur Qdrant ou modèle empêche le démarrage."""
-    has_key = settings.mistral_api_key is not None and bool(settings.mistral_api_key.get_secret_value())
+    has_key = settings.llm_api_key is not None
     if not has_key:
-        logger.warning("MISTRAL_API_KEY absente : /chat renverra une erreur de génération")
+        logger.warning("%s absente : /chat renverra une erreur de génération", settings.llm_key_env)
     logger.info(
-        "Chargement de %s, %s et de l'index BM25…",
+        "Chargement de %s, reranker %s, index BM25 ; LLM %s (%s)…",
         settings.embedding_model_name,
-        settings.reranker_model_name,
+        settings.reranker_model_name if settings.rerank_enabled else "désactivé",
+        settings.llm_model,
+        settings.llm_provider,
     )
     rag = await asyncio.to_thread(RAGEngine.from_settings, settings, has_key)
     services = AppServices(settings=settings, rag=rag, qdrant=getattr(rag.retriever, "client", None))
@@ -71,13 +73,13 @@ async def load_services(settings: Settings) -> AppServices:
 
 
 async def close_services(services: AppServices) -> None:
-    """Fermeture propre : client Mistral, client Qdrant, pool PostgreSQL."""
+    """Fermeture propre : client LLM, client Qdrant, pool PostgreSQL."""
     llm_client = getattr(services.rag.llm, "client", None)
     if llm_client is not None and hasattr(llm_client, "__aexit__"):
         try:
             await llm_client.__aexit__(None, None, None)
         except Exception as exc:
-            logger.warning("Fermeture du client Mistral : %s", exc)
+            logger.warning("Fermeture du client LLM : %s", exc)
     if services.qdrant is not None and hasattr(services.qdrant, "close"):
         try:
             await asyncio.to_thread(services.qdrant.close)

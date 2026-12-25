@@ -1,11 +1,18 @@
-# Fiche d'évaluation IA — moteur RAG DawaLink (S3)
+# Fiche d'évaluation IA — moteur RAG DawaLink (S3-S4)
 
-> **Statut (25/12/2026) : évaluation partielle.** Le retrieval (dense, hybride RRF, reranker) et ses
-> latences sont mesurés sur les 30 questions. **La génération et les métriques Ragas n'ont pas pu être
-> mesurées** : l'API Mistral répond `HTTP 402 — You need a subscription to access this API`
-> (`billing_no_api_budget_configured`). La clé est lue, mais le compte Mistral n'a pas de plan ou de
-> budget API actif. Les sections concernées sont marquées « à mesurer » ; le protocole et le code sont
-> prêts (`scripts/evaluate_rag.py`).
+> **Mise à jour du 25/12/2026 : passage de Mistral à Groq.** Le compte Mistral répond
+> `HTTP 402 — You need a subscription to access this API` (`billing_no_api_budget_configured`) : son
+> offre gratuite ne donne pas accès à l'API. Le générateur est donc **Groq** (API compatible OpenAI,
+> offre gratuite), avec `openai/gpt-oss-120b`. Le juge Ragas est `openai/gpt-oss-20b` : un autre
+> modèle, pour ne pas partager le quota du générateur (chez Groq, les quotas gratuits sont comptés
+> par modèle) et pour limiter le biais d'auto-évaluation. Mistral reste disponible
+> (`LLM_PROVIDER=mistral`).
+>
+> Mesures disponibles :
+> - retrieval sur 30 questions ;
+> - comparaison de 2 rerankers (§ 2 bis) ;
+> - Ragas (§ 3) ;
+> - TTFT réel par l'API (§ 4).
 
 ## 1. Protocole
 
@@ -17,9 +24,9 @@
 | Recherche dense | `BAAI/bge-m3` (1024 dimensions, Cosine), top-20, filtre `medicament` |
 | Recherche lexicale | BM25 (`rank-bm25`, Okapi) sur titre de rubrique + contenu, construit au démarrage par scroll Qdrant ; minuscules, accents retirés, mots vides français ; même filtre, top-20 |
 | Fusion | Reciprocal Rank Fusion, score = Σ 1 / (60 + rang) |
-| Reranker | Cross-encoder `BAAI/bge-reranker-base` (512 tokens max par paire) sur les 20 premiers candidats fusionnés → top-5 |
-| Génération | `mistral-small-latest`, température 0,1, prompt « uniquement les extraits, citations [1]…[5], refus explicite » |
-| Juge Ragas | `mistral-small-latest` via l'endpoint compatible OpenAI (`https://api.mistral.ai/v1`), Ragas 0.4.4 ; embeddings bge-m3 |
+| Reranker | Optionnel (`RERANK_ENABLED`, **désactivé par défaut**). Cross-encoder sur les 20 premiers candidats fusionnés → top-5 ; comparés : `BAAI/bge-reranker-base` et `BAAI/bge-reranker-v2-m3` (512 tokens max par paire) |
+| Génération | Groq `openai/gpt-oss-120b`, `reasoning_effort=low`, température 0,1, 1024 tokens max (raisonnement compris). Prompt : « uniquement les extraits, citations [1]…[5], refus explicite ». Raisonnement jamais transmis au frontend |
+| Juge Ragas | Groq `openai/gpt-oss-20b` (`reasoning_effort=low`, température 0) via l'endpoint compatible OpenAI, Ragas 0.4.4 ; embeddings bge-m3 |
 | Matériel | PC portable, CPU seul (pas de GPU), Python 3.12, torch 2.16 CPU |
 
 ### Jeu de test
@@ -37,14 +44,19 @@
   qu'une rubrique attendue. Recall@k = part des questions avec au moins un résultat pertinent dans
   le top-k ; MRR = moyenne de 1 / rang du premier pertinent (0 s'il n'est pas dans le top-5).
   Trois modes comparés sur les mêmes questions : dense seul, hybride RRF, hybride + reranker.
-- **Ragas** (à mesurer) : faithfulness, answer_relevancy, context_precision (avec référence),
+- **Ragas** : faithfulness, answer_relevancy, context_precision (avec référence),
   context_recall, sur les 5 extraits envoyés au LLM et la réponse de référence du golden.
 - **Latences** : retrieval = embedding de la question + Qdrant + BM25 + fusion ; rerank = cross-encoder
   seul ; TTFT et total comptés depuis le début de la requête (retrieval compris), en streaming.
   Un appel d'échauffement est exclu des mesures.
 
-Commande : `python scripts/evaluate_rag.py` (tout) ou `--retrieval-only` ; résultats bruts dans
-`data/processed/evaluation_rag.json`.
+Commandes :
+- `python scripts/evaluate_rag.py --pause 25` : tout, avec reprise automatique ;
+- `--retrieval-only` : retrieval seul ;
+- `python scripts/compare_rerankers.py` : comparaison des rerankers.
+
+Résultats bruts dans `data/processed/` : `evaluation_rag.json`, `evaluation_rag.jsonl` (une ligne par
+question) et `compare_rerankers.json`.
 
 ## 2. Résultats du retrieval (30 questions, top-5)
 
@@ -53,8 +65,9 @@ Commande : `python scripts/evaluate_rag.py` (tout) ou `--retrieval-only` ; résu
 | Dense seul (bge-m3) | 86,7 % | 93,3 % | 96,7 % | 0,896 |
 | **Hybride RRF (dense + BM25)** | **90,0 %** | **96,7 %** | **96,7 %** | **0,922** |
 | Hybride + reranker (bge-reranker-base) | 73,3 % | 93,3 % | 93,3 % | 0,828 |
+| Hybride + reranker (bge-reranker-v2-m3) | 90,0 % | **100 %** | **100 %** | **0,950** |
 
-Objectif de la fiche de cadrage : Recall@5 ≥ 80 % → **atteint par les trois modes**.
+Objectif de la fiche de cadrage : Recall@5 ≥ 80 % → **atteint par tous les modes**.
 
 ### Avant / après : ce que change chaque étape
 
@@ -82,68 +95,188 @@ Rang de la première rubrique attendue (« absent » = hors du top-5).
   les trois modes renvoient 4.4 (acidose lactique), 4.6, 4.8, 4.2. Ni BM25 (aucun mot commun avec
   la rubrique 4.9) ni le reranker ne la récupèrent.
 
-## 3. Génération et Ragas — à mesurer
+## 2 bis. Comparaison des rerankers (S4)
 
-| Métrique Ragas | Objectif | Résultat |
-| --- | ---: | ---: |
-| Faithfulness | ≥ 0,85 | à mesurer (API Mistral 402) |
-| Answer relevancy | ≥ 0,80 | à mesurer |
-| Context precision | — | à mesurer |
-| Context recall | ≥ 0,80 | à mesurer |
+`scripts/compare_rerankers.py` lance une seule recherche hybride par question. Chaque reranker note
+ensuite les mêmes 20 candidats fusionnés et garde le top-5. La latence est celle du cross-encoder seul,
+sur CPU, sans le premier appel d'échauffement.
 
-Dès que le compte Mistral a un plan API actif (le plan gratuit « Experiment » suffit pour ces volumes,
-avec des pauses) : `python scripts/evaluate_rag.py --pause 2` (30 questions, ~9 appels du juge par
-question) ou `--limit 15` pour un premier passage. Les erreurs 429 sont relancées avec des pauses de
-5, 10, 20, 40, 80 s ; une question qui échoue encore est notée en erreur sans arrêter l'évaluation.
+| Configuration | Recall@1 | Recall@3 | Recall@5 | MRR | Rerank moyen (CPU) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hybride RRF, sans reranker | 90,0 % | 96,7 % | 96,7 % | 0,922 | 0 |
+| + `BAAI/bge-reranker-base` (278 M) | 73,3 % | 93,3 % | 93,3 % | 0,828 | 14,4 s |
+| + `BAAI/bge-reranker-v2-m3` (568 M, multilingue) | 90,0 % | **100 %** | **100 %** | **0,950** | **64,6 s** |
 
-## 4. Latences (CPU, 30 questions, après échauffement)
+Questions dont le rang change par rapport à l'hybride :
+- **bge-reranker-base** : 1 améliorée (q014) et 7 dégradées (q002, q004, q006, q009, q010, q013,
+  q020). Même constat qu'en S3.
+- **bge-reranker-v2-m3** : 3 améliorées et 1 dégradée (q004).
+  - q010 (intoxication à l'ibuprofène) revient dans le top-5.
+  - q014 passe au rang 1.
+  - **q028** (« grosse quantité de metformine »), ratée par tous les autres modes, trouve la rubrique
+    4.9 Surdosage.
+
+**Choix : `RERANK_ENABLED=false` par défaut. Si on l'active, le modèle est `bge-reranker-v2-m3`.**
+
+- v2-m3 est le seul reranker qui améliore l'hybride : MRR +0,028, Recall@5 de 96,7 à 100 %. Il
+  serait donc le modèle à activer.
+- Le gain tient en 2 questions nettes sur 30 (3 améliorées, 1 dégradée), soit 6,7 points de Recall@5,
+  à la limite du bruit sur un si petit jeu.
+- Il coûte **65 s par question sur ce CPU** (≈ 3 s par paire). Dans l'API, le premier token arrive
+  alors après 84 à 143 s (§ 4), ce qui est incompatible avec un assistant au comptoir.
+- Sur GPU, ou en ONNX int8 avec 10 candidats au lieu de 20, il deviendrait raisonnable : à réévaluer
+  au déploiement (S7).
+- Pour l'activer : `RERANK_ENABLED=true`. `RERANKER_MODEL_NAME` vaut par défaut
+  `BAAI/bge-reranker-v2-m3`, mais un `.env` existant peut encore fixer `bge-reranker-base`.
+- Sans reranker, `done.confidence` et `citation.rerank_score` sont absents du flux SSE. Le frontend
+  le gère déjà (`docs/contrat_api_frontend.md`).
+
+## 3. Génération et Ragas (8 questions sur 30)
+
+Réglages :
+- générateur : Groq `openai/gpt-oss-120b` ; juge : `openai/gpt-oss-20b` ;
+- hybride RRF top-5, sans reranker (réglage par défaut) ;
+- contexts = les 5 extraits envoyés au LLM ; référence = réponse du golden.
+
+| Métrique Ragas | Objectif | Moyenne | Médiane | Min | n |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Faithfulness | ≥ 0,85 | **0,823** (non atteint) | 0,917 | 0,50 | 8 |
+| Answer relevancy | ≥ 0,80 | **0,724** (non atteint) | 0,691 | 0,57 | 8 |
+| Context precision | — | **0,875** | 0,917 | 0,58 | 8 |
+| Context recall | ≥ 0,80 | **1,000** (atteint) | 1,000 | 1,00 | 8 |
+
+| Id | Faithfulness | Answer relevancy | Context precision | Context recall |
+| --- | ---: | ---: | ---: | ---: |
+| q001 | 1,00 | 0,87 | 0,83 | 1,00 |
+| q002 | 0,50 | 0,64 | 0,83 | 1,00 |
+| q003 | 0,83 | 0,70 | 1,00 | 1,00 |
+| q004 | 1,00 | 0,69 | 0,75 | 1,00 |
+| q005 | 1,00 | 0,88 | 1,00 | 1,00 |
+| q006 | 1,00 | 0,57 | 0,58 | 1,00 |
+| q007 | 0,50 | 0,68 | 1,00 | 1,00 |
+| q008 | 0,75 | 0,77 | 1,00 | 1,00 |
+
+**Couverture : 8 questions sur 30 (q001 à q008, surtout du paracétamol et de l'ibuprofène).** Les
+22 questions restantes (q009 à q030) attendent le quota du lendemain. Le quota gratuit du juge
+`gpt-oss-20b` (100 requêtes par jour) a été épuisé à q009 : environ 11 appels du juge par question,
+plus les relances sur la limite par minute. Pour reprendre :
+`python scripts/evaluate_rag.py --pause 25`. Les questions déjà notées sont lues dans
+`evaluation_rag.jsonl` et ne sont pas refaites. Il faut environ 3 jours de quota pour finir, ou un juge
+de secours (`--judge-model qwen/qwen3.8-27b`, qui a son propre quota), au prix d'un juge différent
+selon les questions.
+
+Lecture :
+- **Context recall 1,0** : pour ces 8 questions, les 5 extraits contiennent tout ce que la référence
+  affirme. C'est cohérent avec le Recall@5 de 96,7 %.
+- **La faithfulness est pénalisée par la phrase de prudence imposée par le prompt.** Les réponses à
+  0,5 (q002, q007) sont justes et citées : 3 g par jour pour une clairance de 20 mL/min, 3 comprimés de
+  400 mg. Mais elles ne contiennent que deux affirmations, et la seconde est « Vérifiez toujours cette
+  information auprès d'un professionnel de santé. », que le juge ne trouve pas dans les extraits.
+  **Aucune affirmation médicale inventée n'a été relevée sur ces 8 réponses.** Il faudrait retirer cette
+  phrase de la réponse avant Ragas, et recommencer les 30 questions (`--no-resume`) pour ne pas
+  mélanger deux protocoles.
+- **Answer relevancy 0,72** : la métrique fait générer des questions à partir de la réponse par le juge,
+  puis les compare à la vraie question avec bge-m3. Le gras Markdown, la phrase de prudence et les
+  réponses très courtes (« 3 000 mg ») font baisser la similarité, sans que la réponse soit hors sujet.
+- **Context precision 0,875** : les extraits utiles sont en général en tête. q006 (0,58) est la plus
+  faible : l'en-tête de la notice et la rubrique 2 s'intercalent avant la rubrique 3.
+
+Les métriques Ragas dépendent du juge. Avec un juge plus petit que le générateur (20b contre 120b), les
+scores sont indicatifs ; on ne peut pas les comparer à une évaluation faite avec un autre juge.
+
+## 4. Latences
+
+### Recherche (CPU, 30 questions, après échauffement, mesures du 25/12/2026)
 
 | Étape | Moyenne | Médiane | P95 | Objectif |
 | --- | ---: | ---: | ---: | ---: |
-| Retrieval total | 1 053 ms | 722 ms | 3 476 ms | < 200 ms : **non atteint** |
-| dont embedding bge-m3 de la question | 927 ms | 590 ms | 3 229 ms | |
-| dont recherche Qdrant (HNSW + filtre) | 116 ms | 83 ms | 284 ms | |
-| dont BM25 (357 chunks, en mémoire) | 10 ms | 7 ms | 30 ms | |
-| Rerank (20 paires, bge-reranker-base) | 21 943 ms | 22 277 ms | 32 335 ms | < 150 ms : **non atteint** |
-| TTFT (streaming) | à mesurer | | | < 800 ms |
-| Total de bout en bout | à mesurer | | | P95 < 3,5 s |
+| Retrieval total (sans reranker) | 532 ms | 510 ms | 971 ms | < 200 ms : **non atteint** |
+| dont embedding bge-m3 de la question | 487 ms | 460 ms | 861 ms | |
+| dont recherche Qdrant (HNSW + filtre) | 42 ms | 36 ms | 102 ms | |
+| dont BM25 (357 chunks, en mémoire) | 2 ms | 1 ms | 7 ms | |
+| Rerank bge-reranker-base (20 paires) | 14,4 s | | | < 150 ms : **non atteint** |
+| Rerank bge-reranker-v2-m3 (20 paires) | 64,6 s | | | < 150 ms : **non atteint** |
 
-Pourquoi ces objectifs ne sont pas atteints sur ce poste :
+Ces mesures sont deux fois plus rapides qu'en S3 (retrieval 1 053 ms, bge-reranker-base 21,9 s) : le
+poste était alors bridé.
 
-- **Tout tourne sur CPU.** L'embedding d'une question par bge-m3 (568 M paramètres) coûte ~0,6 à 1 s ;
-  la recherche elle-même (Qdrant + BM25) reste sous 130 ms en moyenne, donc dans l'objectif.
-- **Le reranker est le goulot** : 20 paires × 512 tokens dans un XLM-RoBERTa base (278 M paramètres),
-  soit ~1,1 s par paire. Sur GPU, le même calcul prend quelques dizaines de ms.
-- **Le poste est lent et instable** : en S2, l'ingestion a pris 4 à 12 fois plus de temps qu'à
-  l'étape précédente sur la même machine (veille / bridage). Les latences ci-dessus sont donc une
-  borne haute ; la variance (P95 ≈ 3 à 5 × la médiane) le confirme.
+### TTFT réel par l'API (démo S4)
+
+Protocole :
+- `uvicorn backend.app.main:app` avec Qdrant et PostgreSQL du compose, Groq `openai/gpt-oss-120b`
+  (`reasoning_effort=low`) ;
+- 5 questions du golden, une par médicament (q001, q007, q013, q019, q025), envoyées à
+  `POST /api/v1/chat/stream` avec un filtre `medicament` ;
+- les temps sont mesurés côté client, depuis l'envoi de la requête ;
+- les 10 échanges sont enregistrés en base (statut `ok`, 50 citations).
+
+| Mesure (5 questions) | Sans reranker | Avec bge-reranker-v2-m3 | Objectif |
+| --- | ---: | ---: | ---: |
+| **TTFT** (premier événement `token`), médiane | **3,1 s** | 104,8 s | < 800 ms |
+| TTFT, min – max | 1,2 – 14,7 s | 84,3 – 143,1 s | |
+| Arrivée des sources (fin de la recherche), médiane | 2,7 s | 104,0 s | |
+| **Part du LLM** (sources → premier token), médiane | **0,50 s** | 0,87 s | |
+| Part du LLM, min – max | 0,44 – 1,40 s | 0,61 – 2,14 s | |
+| Total de bout en bout, médiane | 3,4 s | 105,2 s | P95 < 3,5 s |
+| Tokens de raisonnement reçus par le client | 0 | 0 | 0 |
+
+Détail sans reranker :
+
+| Question | Sources | 1er token | Total |
+| --- | ---: | ---: | ---: |
+| q001 | 3 657 ms | 4 550 ms | 4 810 ms |
+| q007 | 13 350 ms | 14 748 ms | 16 189 ms |
+| q013 | 2 684 ms | 3 119 ms | 3 399 ms |
+| q019 | 884 ms | 1 365 ms | 1 875 ms |
+| q025 | 667 ms | 1 171 ms | 1 325 ms |
+
+**Objectif TTFT < 800 ms : non atteint sur ce poste. La part de Groq est dans l'objectif (médiane
+0,50 s) ; c'est la recherche sur CPU qui ne l'est pas.**
+
+- **Groq est rapide.** Le premier token arrive 0,44 à 1,4 s après les sources, raisonnement « low »
+  compris, pour un prompt d'environ 6 000 tokens.
+- **La recherche sur CPU domine et varie beaucoup.** Les deux premières questions après le démarrage
+  ont attendu 3,5 et 12,9 s : bge-m3 est encore froid et le PC sort de la comparaison des rerankers.
+  Une fois chaud, la recherche prend 0,5 à 0,7 s, et le TTFT tombe à 1,0 à 1,2 s.
+- **Pour passer sous 800 ms** :
+  - embedding de la question sur GPU ou en ONNX int8 (≈ 50 ms) ;
+  - échauffement de bge-m3 au démarrage du lifespan ;
+  - éventuellement `openai/gpt-oss-20b` comme générateur. Son TTFT sur un prompt court est de 0,5 s,
+    contre 1,3 s pour le 120b, mais sa qualité reste à vérifier avec Ragas.
+- **Avec le reranker v2-m3, le TTFT dépasse 80 s** : c'est la raison du choix `RERANK_ENABLED=false`
+  (§ 2 bis).
 
 ## 5. Analyse
 
-1. **Le retrieval hybride RRF est le meilleur réglage mesuré** : Recall@1 90 %, MRR 0,922,
-   +3,3 points de Recall@1 sur le dense seul, pour ~10 ms de plus. Il confirme le choix de la fiche de
-   cadrage (dense + BM25).
-2. **bge-reranker-base n'apporte rien ici, il dégrade** (MRR −0,094) et coûte ~22 s sur CPU.
-   Causes probables :
-   - modèle entraîné surtout sur l'anglais et le chinois, moins bon en français médical que
-     bge-m3 ;
-   - chunks de 1024 tokens tronqués à 512 : la fin du chunk, souvent la partie utile, n'est pas lue ;
-   - critère strict : le reranker choisit souvent une rubrique voisine qui contient aussi la réponse
-     (q020 : la notice 2 mentionne le clopidogrel), comptée comme ratée.
-3. **Recommandation pour la suite** : désactiver bge-reranker-base par défaut tant qu'il n'est pas
-   battu (servir l'hybride RRF top-5), et tester en S3/S4 `BAAI/bge-reranker-v2-m3` (multilingue,
-   8 192 tokens) sur GPU ou en ONNX quantifié int8, avec 10 candidats au lieu de 20.
-4. **q028 (surdosage) demande autre chose qu'un meilleur classement** : réécriture de la question
-   par le LLM (« grosse quantité » → « surdosage »), expansion de requête ou synonymes métier dans BM25.
+1. **Le retrieval hybride RRF reste le réglage servi par défaut** : Recall@1 90 %, Recall@5 96,7 %,
+   MRR 0,922. Il gagne 3,3 points de Recall@1 sur le dense seul, pour environ 2 ms de BM25.
+2. **bge-reranker-base dégrade** (MRR −0,094 ; 7 questions dégradées sur 8 changées) et coûte 14 s sur
+   CPU. **bge-reranker-v2-m3 améliore** (MRR +0,028, Recall@5 100 %, q028 retrouvée) mais coûte 65 s.
+   Les deux sont désactivés par défaut. v2-m3 sera à réactiver au déploiement sur GPU ou en ONNX int8
+   (§ 2 bis).
+3. **La génération par Groq est fidèle aux extraits.** Aucune invention relevée sur 8 réponses. Le
+   refus et les citations [n] sont respectés. Les scores sous l'objectif (faithfulness 0,82, answer
+   relevancy 0,72) viennent surtout de la phrase de prudence et de réponses très courtes (§ 3).
+4. **TTFT** : la part de Groq (0,5 s en médiane) tient l'objectif de 800 ms ; la recherche sur CPU,
+   non. C'est l'embedding de la question par bge-m3 qu'il faut accélérer (§ 4).
+5. **q028 (surdosage)** : seul bge-reranker-v2-m3 la récupère. Sans reranker, il faudrait une
+   réécriture de la question par le LLM (« grosse quantité » → « surdosage ») ou des synonymes métier
+   dans BM25.
 
 ## 6. Limites
 
-- 30 questions seulement : une question vaut 3,3 points de Recall. Les écarts dense / RRF (une
-  question au rang 1) sont dans le bruit ; la dégradation par le reranker (7 questions) ne l'est pas.
+- 30 questions seulement : une question vaut 3,3 points de Recall. Les écarts dense / RRF / v2-m3 (1 à
+  2 questions nettes) sont dans le bruit ; la dégradation par bge-reranker-base (7 questions) ne l'est
+  pas.
+- **Ragas sur 8 questions seulement** (quota gratuit du juge), et surtout du paracétamol et de
+  l'ibuprofène. Les moyennes ne sont pas représentatives des 5 médicaments.
 - Golden en brouillon (`data/golden/LISEZ-MOI.md`), écrit par l'équipe, sans validation par un
   pharmacien.
 - Pertinence au niveau de la rubrique, pas du passage : une réponse correcte trouvée dans une autre
   rubrique compte comme ratée.
-- Ragas, TTFT et latence de bout en bout non mesurés (API Mistral) ; le juge Ragas sera le même
-  modèle que le générateur (biais d'auto-évaluation possible).
-- Latences mesurées sur un seul poste CPU, non représentatif du déploiement (S7).
+- Le juge (gpt-oss-20b) est plus petit que le générateur ; ses jugements en français médical ne sont pas
+  validés par un humain.
+- TTFT mesuré sur 5 questions par configuration, sur un seul poste CPU, partagé avec d'autres calculs.
+  Il n'est pas représentatif du déploiement (S7).
+- Offre gratuite de Groq : 100 requêtes par jour et 8 000 tokens par minute, pour chaque modèle. Elle
+  convient à une démo et à des tests manuels, pas à un usage réel en officine.

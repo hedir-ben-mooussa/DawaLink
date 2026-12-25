@@ -1,13 +1,14 @@
 """POC du moteur RAG : dense seul, hybride RRF, après reranker, puis réponse générée et latences.
 
 Affiche côte à côte les trois top-5 (doc_id, rubrique, page, score) pour montrer ce qu'apportent
-BM25 et le reranker, puis la réponse de Mistral (en streaming) et les latences.
+BM25 et le reranker (activé ici pour la comparaison, --no-rerank pour l'ignorer), puis la réponse du
+LLM (LLM_PROVIDER : Groq ou Mistral, en streaming) et les latences.
 
 Exemples :
     python scripts/rag_hybrid_poc.py "Que risque un patient qui a avalé une grosse quantité de metformine ?" \
         --medicament metformine
     python scripts/rag_hybrid_poc.py --id q028          # question, filtre et rubriques attendues du golden
-    python scripts/rag_hybrid_poc.py --id q021 --no-llm # recherche seule, sans appel à Mistral
+    python scripts/rag_hybrid_poc.py --id q021 --no-llm # recherche seule, sans appel au LLM
 """
 
 from __future__ import annotations
@@ -77,7 +78,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--id", help=f"Question du golden ({DEFAULT_GOLDEN}), ex. q028")
     parser.add_argument("--golden", default=DEFAULT_GOLDEN, help=argparse.SUPPRESS)
     parser.add_argument("--collection", help="Collection Qdrant (défaut : QDRANT_COLLECTION_NAME du .env)")
-    parser.add_argument("--no-llm", action="store_true", help="Recherche seule, sans appel à Mistral")
+    parser.add_argument("--no-llm", action="store_true", help="Recherche seule, sans appel au LLM")
+    parser.add_argument("--no-rerank", action="store_true", help="Sans reranker (comme RERANK_ENABLED=false)")
     args = parser.parse_args(argv)
     if not args.question and not args.id:
         parser.error("donnez une question ou --id")
@@ -100,6 +102,7 @@ def main(argv: Sequence[str] | None = None, log: Callable[[str], None] = print) 
     settings = get_settings()
     if args.collection:
         settings = settings.model_copy(update={"qdrant_collection_name": args.collection})
+    settings = settings.model_copy(update={"rerank_enabled": not args.no_rerank})
     log(f"Chargement : {settings.embedding_model_name}, {settings.reranker_model_name}, BM25 sur "
         f"{settings.qdrant_collection_name}…")  # fmt: skip
     engine = RAGEngine.from_settings(settings, with_llm=not args.no_llm)
@@ -131,10 +134,10 @@ def main(argv: Sequence[str] | None = None, log: Callable[[str], None] = print) 
         return 0
 
     log("")
-    log(f"Réponse ({settings.llm_model}) :")
+    log(f"Réponse ({settings.llm_provider} {settings.llm_model}) :")
     try:
         answer = asyncio.run(generate(engine, question, medicament))
-    except Exception as exc:  # erreur de l'API Mistral (quota, facturation, réseau) : message lisible
+    except Exception as exc:  # erreur de l'API du LLM (quota, clé, réseau) : message lisible
         log(f"\nERREUR génération : {type(exc).__name__}: {str(exc)[:300]}")
         return 2
     lat = answer.latencies

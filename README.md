@@ -3,8 +3,9 @@
 ## API
 
 Backend FastAPI asynchrone (`backend/app/`) : recherche hybride bge-m3 + BM25 (fusion RRF), reranking
-cross-encoder, réponse citée par Mistral en streaming SSE, historique PostgreSQL, disponibilité en
-pharmacie. Documentation interactive : <http://localhost:8000/docs>.
+cross-encoder optionnel, réponse citée par un LLM (Groq par défaut, Mistral en option) en streaming
+SSE, historique PostgreSQL, disponibilité en pharmacie. Documentation interactive :
+<http://localhost:8000/docs>. Contrat détaillé pour le frontend : `docs/contrat_api_frontend.md`.
 
 ### Lancement
 
@@ -15,11 +16,34 @@ uvicorn backend.app.main:app --reload  # depuis la racine du dépôt (ou : cd ba
 ```
 
 Configuration lue dans `.env` (voir `.env.example`) : `QDRANT_COLLECTION_NAME`, `DATABASE_URL`,
-`MISTRAL_API_KEY`, `LLM_MODEL`, `RERANKER_MODEL_NAME`, `CORS_ORIGINS` (défaut `["http://localhost:3000"]`).
-Au démarrage, le lifespan charge une seule fois bge-m3, le reranker, l'index BM25 (lu dans Qdrant),
-les clients Qdrant et Mistral et le pool PostgreSQL, puis crée les tables `conversations`, `messages`
-et `citations` si besoin (les tables `pharmacie` et `stock` de `db/init` ne sont pas modifiées).
-Le premier démarrage télécharge les modèles (~3,7 Go) ; ensuite, compter ~1 min sur CPU.
+`CORS_ORIGINS` (défaut `["http://localhost:3000"]`), et les variables du LLM et du reranker :
+
+| Variable | Défaut | Rôle |
+| --- | --- | --- |
+| `LLM_PROVIDER` | `groq` | `groq` (API compatible OpenAI, offre gratuite) ou `mistral` |
+| `LLM_MODEL` | `openai/gpt-oss-120b` (`mistral-small-latest` si `LLM_PROVIDER=mistral`) | Modèle générateur. Secours chez Groq : `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` |
+| `LLM_REASONING_EFFORT` | `low` | Effort de raisonnement des modèles gpt-oss (`low`, `medium` ou `high`). `low` limite le délai du premier token. Le raisonnement n'est jamais envoyé au frontend |
+| `LLM_TEMPERATURE`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_S` | `0.1`, `1024`, `60` | Génération. Chez Groq, `LLM_MAX_TOKENS` compte aussi le raisonnement |
+| `LLM_RATE_LIMIT_MAX_WAIT_S` | `10` | HTTP 429 : un seul nouvel essai après `Retry-After`, avec une attente plafonnée à cette valeur, puis un événement `error` |
+| `GROQ_API_KEY`, `GROQ_BASE_URL` | —, `https://api.groq.com/openai/v1` | Accès à Groq |
+| `MISTRAL_API_KEY` | — | Accès à Mistral (`LLM_PROVIDER=mistral`) |
+| `RAGAS_JUDGE_MODEL` | `openai/gpt-oss-20b` | Juge de `scripts/evaluate_rag.py`. Chez Groq, il a son propre quota gratuit, distinct de celui du générateur |
+| `RERANK_ENABLED`, `RERANKER_MODEL_NAME` | `false`, `BAAI/bge-reranker-v2-m3` | Cross-encoder sur les 20 candidats fusionnés. Désactivé par défaut : v2-m3 améliore le MRR (0,922 → 0,950), mais coûte environ 65 s par question sur CPU (`docs/fiche_evaluation_ia.md`) |
+
+Au démarrage, le lifespan charge une seule fois :
+- bge-m3 ;
+- le reranker, s'il est activé ;
+- l'index BM25, lu dans Qdrant ;
+- les clients Qdrant et LLM ;
+- le pool PostgreSQL.
+
+Il crée ensuite les tables `conversations`, `messages` et `citations` si besoin. Les tables `pharmacie`
+et `stock` de `db/init` ne sont pas modifiées. Le premier démarrage télécharge les modèles (environ
+3,7 Go) ; ensuite, il faut compter environ 1 min sur CPU.
+
+Offre gratuite de Groq, mesurée le 25/12/2026 dans les en-têtes `x-ratelimit-*` : **100 requêtes par
+jour et 8 000 tokens par minute, pour chaque modèle**. Une question RAG (5 extraits de 1024 tokens)
+consomme environ 6 000 tokens : il faut compter **environ une question par minute**.
 
 ### Endpoints
 
@@ -52,8 +76,8 @@ Chaque événement est une ligne `data: <JSON>` suivie d'une ligne vide, dans ce
 | `status` | `message` | « Recherche hybride... », puis « Génération de la réponse... » |
 | `sources` | `citations` : liste de `{index, doc_id, source, medicament, category, rubrique, page, content, rerank_score}` | Après la recherche |
 | `token` | `content` | Chaque morceau de réponse |
-| `done` | `sources`, `session_id`, `message_id`, `ttft_ms`, `latency_ms` (recherche + reranking), `total_latency_ms`, `confidence` (meilleur score du reranker), `refused` | Fin |
-| `error` | `message` | Remplace `done` en cas d'échec du LLM |
+| `done` | `sources`, `session_id`, `message_id`, `ttft_ms`, `latency_ms` (recherche + reranking), `total_latency_ms`, `confidence` (meilleur score du reranker, absent si `RERANK_ENABLED=false`), `refused` | Fin |
+| `error` | `message` | Remplace `done` en cas d'échec du LLM (clé refusée, 429 après un nouvel essai, délai dépassé…) |
 
 Les réponses citent les extraits `[1]`…`[5]` de `sources`. Si le client se déconnecte, la génération
 s'arrête et la réponse partielle est enregistrée avec le statut `interrupted`.
@@ -129,7 +153,7 @@ Le backend doit autoriser l'origine du frontend (`CORS_ORIGINS`, défaut `["http
 | **backend** (≤ 20 min) | Ubuntu, Python 3.12, cache pip, torch CPU | `ruff check .` · `ruff format --check .` · `mypy` (strict sur `backend/app`) · `pytest -q --cov --cov-report=term-missing` (échoue sous 80 % de couverture, `fail_under` dans `pyproject.toml`) |
 | **frontend** (≤ 15 min, si `frontend/package.json` existe) | Ubuntu, Node 20, cache npm | `npm ci` · `npm run lint` · `npx tsc --noEmit` · `npm run build` |
 
-La CI n'utilise **aucun secret**. Les tests n'appellent ni Mistral, ni Qdrant, ni PostgreSQL, ni Hugging
+La CI n'utilise **aucun secret**. Les tests n'appellent ni Groq, ni Mistral, ni Qdrant, ni PostgreSQL, ni Hugging
 Face (doublures et fixture qui bloque le réseau, voir `docs/rapport_tests.md`). Les tests `slow` (vrais
 modèles et PDF) et l'évaluation Ragas restent hors CI.
 
@@ -169,7 +193,7 @@ docker run -d --name dawalink-frontend -p 3000:3000 dawalink-frontend
   donnant les fichiers à l'UID 10001.
 - `HEALTHCHECK` : `GET /health` toutes les 30 s, avec 300 s de grâce au démarrage (chargement des
   modèles sur CPU). `docker ps` affiche `healthy` une fois l'API prête.
-- `docker stop` déclenche l'arrêt propre du lifespan (fermeture des clients Mistral, Qdrant et PostgreSQL).
+- `docker stop` déclenche l'arrêt propre du lifespan (fermeture des clients LLM, Qdrant et PostgreSQL).
 
 ### Tailles mesurées (25/12/2026)
 

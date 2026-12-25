@@ -9,7 +9,7 @@
                "latency_ms":..,"total_latency_ms":..,"confidence":..,"refused":..}
     error   → {"type":"error","message":"..."}  (remplace done en cas d'échec)
 
-Si le client se déconnecte, sse-starlette annule le générateur : le stream Mistral est fermé
+Si le client se déconnecte, sse-starlette annule le générateur : le stream du LLM est fermé
 (aclosing dans le moteur) et la réponse partielle est enregistrée avec le statut « interrupted ».
 """
 
@@ -47,10 +47,19 @@ def llm_error_message(exc: BaseException) -> str:
     if status == 402:
         return "Le service de génération n'a pas d'abonnement actif (HTTP 402)."
     if status == 429:
-        return "Le service de génération est saturé (HTTP 429) : réessayez dans quelques secondes."
+        return (
+            "Limite de débit du service de génération atteinte (HTTP 429), même après un nouvel essai : "
+            "réessayez dans une minute."
+        )
     if isinstance(exc, TimeoutError):
         return "Le service de génération n'a pas répondu à temps."
+    if isinstance(status, int) and 400 <= status < 500:
+        return f"Le service de génération a refusé la requête (HTTP {status})."
     return "Le service de génération est indisponible."
+
+
+def missing_key_message(services: AppServices) -> str:
+    return f"{services.settings.llm_key_env} absente : génération impossible."
 
 
 def latency_ms(answer: RAGAnswer) -> float:
@@ -105,9 +114,7 @@ async def chat_events(
     session_id = request.session_id or uuid.uuid4()
     yield StreamChunkDTO(type="status", message="Recherche hybride...").to_sse()
     if services.rag.llm is None:
-        yield StreamChunkDTO(
-            type="error", message="MISTRAL_API_KEY absente : génération impossible."
-        ).to_sse()
+        yield StreamChunkDTO(type="error", message=missing_key_message(services)).to_sse()
         return
 
     conversation_id = await persist_user(maker, session_id, request)
@@ -191,7 +198,7 @@ async def chat_stream(
     response_model=ChatResponse,
     responses={
         502: {"model": ErrorDTO, "description": "Erreur du service de génération."},
-        503: {"model": ErrorDTO, "description": "Clé Mistral absente."},
+        503: {"model": ErrorDTO, "description": "Clé API du fournisseur de LLM absente."},
     },  # fmt: skip
 )
 async def chat(
@@ -200,7 +207,7 @@ async def chat(
     maker: Annotated[Sessionmaker, Depends(get_optional_sessionmaker)],
 ) -> ChatResponse:
     if services.rag.llm is None:
-        raise HTTPException(status_code=503, detail="MISTRAL_API_KEY absente : génération impossible.")
+        raise HTTPException(status_code=503, detail=missing_key_message(services))
     session_id = request.session_id or uuid.uuid4()
     conversation_id = await persist_user(maker, session_id, request)
     try:
