@@ -71,3 +71,46 @@ curl "http://localhost:8000/api/v1/pharmacies/availability?medicament=ibuprofene
 ```
 
 D'autres requêtes, dont les cas d'erreur, sont dans `backend/api_tests.http`.
+
+## Frontend
+
+Application Next.js 16 (App Router) + TypeScript strict + Tailwind CSS 4, dans `frontend/`.
+
+### Installation et lancement
+
+Prérequis : Node.js 20.19 ou plus récent, et le backend lancé (voir « API » ci-dessus).
+
+```bash
+cd frontend
+cp .env.local.example .env.local   # NEXT_PUBLIC_API_URL=http://localhost:8000
+npm install
+npm run dev                        # http://localhost:3000
+```
+
+Production : `npm run build && npm start`. Contrôles : `npm run lint`, `npx tsc --noEmit`.
+Le backend doit autoriser l'origine du frontend (`CORS_ORIGINS`, défaut `["http://localhost:3000"]`).
+
+### Fonctionnement
+
+- **Streaming SSE** : `src/hooks/useChatStream.ts` envoie la question en POST à `/api/v1/chat/stream`
+  avec `@microsoft/fetch-event-source` et traite les événements `status`, `sources`, `token`, `done`,
+  `error`. Les tokens s'accumulent dans un tampon (`useRef`) recopié à l'écran toutes les 50 ms : un
+  rendu par intervalle, pas un par token, et seule la bulle en cours est re-rendue.
+- **Stop** : coupe la connexion tout de suite (`AbortController`) ; le serveur arrête la génération et
+  enregistre la réponse partielle (statut `interrupted`). Pas de reconnexion automatique.
+- **Citations** : les références `[1]`…`[5]` de la réponse deviennent des pastilles cliquables qui ouvrent
+  le volet *SourceDrawer* : texte complet de l'extrait, document (RCP / notice), rubrique, page, score
+  du reranker.
+- **Indicateurs** (*AnalyticsBar*) : délai du premier token (TTFT), latence totale (dont recherche +
+  reranking), jauge de confiance = score moyen du reranker sur les sources de la réponse. Pour une
+  réponse arrêtée, les durées sont mesurées dans le navigateur.
+- **Médicament** : filtre la recherche (5 médicaments du corpus ou « tous ») et affiche la
+  disponibilité en pharmacie (`/api/v1/pharmacies/availability`).
+- Les erreurs (serveur injoignable, requête refusée, erreur du LLM) s'affichent dans la conversation.
+- Mention permanente : « Ne remplace pas l'avis d'un professionnel de santé ».
+
+### Captures
+
+| Réponse en cours de streaming | Source ouverte (SourceDrawer) | Indicateurs |
+| --- | --- | --- |
+| ![Réponse en cours](docs/screenshots/streaming.png) | ![SourceDrawer](docs/screenshots/source-drawer.png) | ![Indicateurs](docs/screenshots/analytics.png) |
