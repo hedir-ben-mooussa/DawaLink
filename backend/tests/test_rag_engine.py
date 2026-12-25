@@ -1,9 +1,17 @@
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
+import qdrant_client
 from fakes import FakeLLM, FakeRetriever, KeywordCrossEncoder, payload
 
+import app.services.llm as llm_module
+from app.core.config import Settings
+from app.services.embeddings import SentenceTransformerEmbedder
 from app.services.llm import REFUSAL
 from app.services.rag_engine import RAGEngine
-from app.services.reranker import Reranker
+from app.services.reranker import Reranker, load_cross_encoder
 from app.services.retrieval import Candidate
 
 
@@ -107,3 +115,70 @@ def test_reranker_only_scores_the_first_rerank_candidates():
     result = eng.retrieve("surdosage")
     assert len(model.pairs) == 2
     assert [c.rubrique_num for c in result.citations] == ["4.9", "4.4"]
+
+
+# --------------------------------------------------------------------------- from_settings (faux modèles)
+
+
+class FakeSentenceTransformer:
+    def __init__(self, name, dimension=3):
+        self.name, self._dimension = name, dimension
+
+    def get_embedding_dimension(self):
+        return self._dimension
+
+    def encode(self, texts, **kwargs):
+        assert kwargs["normalize_embeddings"] is True
+        return SimpleNamespace(tolist=lambda: [[0.0, 0.0, 1.0] for _ in texts])
+
+
+class FakeCrossEncoder:
+    def __init__(self, name, max_length):
+        self.name, self.max_length = name, max_length
+
+    def predict(self, pairs, **kwargs):
+        return [0.5 for _ in pairs]
+
+
+@pytest.fixture
+def fake_models(monkeypatch):
+    """sentence_transformers, QdrantClient et le client Mistral remplacés : ni torch, ni réseau."""
+    module = SimpleNamespace(SentenceTransformer=FakeSentenceTransformer, CrossEncoder=FakeCrossEncoder)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+    qdrant = MagicMock(name="QdrantClient")
+    qdrant.scroll.return_value = (
+        [SimpleNamespace(id=1, payload=payload("metformine_rcp", "4.9 Surdosage", "x"))],
+        None,
+    )
+    monkeypatch.setattr(qdrant_client, "QdrantClient", lambda host, port: qdrant)
+    monkeypatch.setattr(llm_module, "create_mistral_client", lambda key, timeout: ("mistral", key, timeout))
+    return qdrant
+
+
+def test_from_settings_builds_retriever_reranker_and_llm(fake_models):
+    settings = Settings(_env_file=None, mistral_api_key="clé", final_top_k=3, rerank_min_score=0.2)
+    eng = RAGEngine.from_settings(settings)
+    assert eng.retriever.client is fake_models and len(eng.retriever.bm25) == 1
+    assert eng.retriever.embedder.dimension == 3
+    assert eng.reranker.model.max_length == 512
+    assert eng.llm.client == ("mistral", "clé", 60.0) and eng.llm.model == "mistral-small-latest"
+    assert (eng.final_top_k, eng.rerank_min_score, eng.rerank_candidates) == (3, 0.2, 20)
+
+
+def test_from_settings_without_llm_or_without_key(fake_models):
+    assert RAGEngine.from_settings(Settings(_env_file=None, mistral_api_key=None), with_llm=False).llm is None
+    with pytest.raises(RuntimeError, match="MISTRAL_API_KEY"):
+        RAGEngine.from_settings(Settings(_env_file=None, mistral_api_key=""))
+
+
+def test_embedder_and_cross_encoder_loaders(fake_models):
+    embedder = SentenceTransformerEmbedder("BAAI/bge-m3")
+    assert embedder.embed(["a", "b"]) == [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
+    assert load_cross_encoder("BAAI/bge-reranker-base").max_length == 512
+
+
+def test_embedder_without_dimension_is_rejected(monkeypatch):
+    module = SimpleNamespace(SentenceTransformer=lambda name: FakeSentenceTransformer(name, dimension=None))
+    monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+    with pytest.raises(ValueError, match="dimension"):
+        SentenceTransformerEmbedder("x")

@@ -10,7 +10,8 @@ Le client Mistral est injecté : les tests utilisent un faux client, sans résea
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+import importlib
+from collections.abc import AsyncGenerator, Sequence
 from typing import Any
 
 from app.models import Citation
@@ -48,12 +49,11 @@ def build_messages(question: str, citations: Sequence[Citation]) -> list[dict[st
 
 
 def create_mistral_client(api_key: str, timeout_s: float = 60.0) -> Any:
-    """Client Mistral officiel. mistralai >= 2 l'expose dans mistralai.client."""
-    try:
-        from mistralai import Mistral  # type: ignore[attr-defined]
-    except ImportError:
-        from mistralai.client import Mistral
-    return Mistral(api_key=api_key, timeout_ms=int(timeout_s * 1000))
+    """Client Mistral officiel : mistralai.Mistral (v1), ou mistralai.client.Mistral (v2 et plus)."""
+    mistral = getattr(importlib.import_module("mistralai"), "Mistral", None)
+    if mistral is None:
+        mistral = importlib.import_module("mistralai.client").Mistral
+    return mistral(api_key=api_key, timeout_ms=int(timeout_s * 1000))
 
 
 class MistralLLM:
@@ -77,7 +77,7 @@ class MistralLLM:
         content = response.choices[0].message.content
         return content if isinstance(content, str) else "".join(_chunk_text(c) for c in content or [])
 
-    async def stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def stream(self, messages: list[dict[str, str]]) -> AsyncGenerator[str, None]:
         response = await self.client.chat.stream_async(**self._params(messages))
         try:
             async for event in response:

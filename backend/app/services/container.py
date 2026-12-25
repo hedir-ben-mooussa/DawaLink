@@ -51,7 +51,7 @@ async def load_services(settings: Settings) -> AppServices:
         settings.reranker_model_name,
     )
     rag = await asyncio.to_thread(RAGEngine.from_settings, settings, has_key)
-    services = AppServices(settings=settings, rag=rag, qdrant=rag.retriever.client)  # type: ignore[attr-defined]
+    services = AppServices(settings=settings, rag=rag, qdrant=getattr(rag.retriever, "client", None))
     logger.info("BM25 : %s chunks de %s", services.bm25_chunks, settings.qdrant_collection_name)
 
     url = settings.async_database_url

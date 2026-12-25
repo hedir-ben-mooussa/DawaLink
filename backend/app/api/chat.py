@@ -19,7 +19,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -161,7 +161,7 @@ async def chat_events(
     ).to_sse()
 
 
-STREAM_RESPONSES = {
+STREAM_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
         "description": "Flux text/event-stream : une ligne « data: <StreamChunkDTO JSON> » par événement.",
         "model": StreamChunkDTO,

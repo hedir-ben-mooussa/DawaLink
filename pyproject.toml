@@ -3,6 +3,51 @@ pythonpath = [".", "scripts", "backend"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests", "backend/tests"]
+# Par défaut : ni vrai modèle, ni vrai PDF, ni réseau (pytest -m slow pour les tests lents).
+# Le plugin pytest de langsmith (installé avec langchain) n'est pas utilisé et coûte ~0,5 s au démarrage.
+addopts = "-m 'not slow' -p no:langsmith_plugin"
+markers = [
+    "slow: charge un vrai tokenizer ou modèle, lit les vrais PDF ou lance la détection de tableaux de PyMuPDF (exclu par défaut, pytest -m slow)",
+]
+
+[tool.coverage.run]
+source = ["backend/app", "scripts"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = false
+exclude_also = [
+    # Point d'entrée en ligne de commande : main() est testé, pas l'appel par l'interpréteur.
+    'if __name__ == "__main__":',
+]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["backend/app", "scripts"]
+mypy_path = ["backend", "scripts"]
+explicit_package_bases = true
+plugins = ["pydantic.mypy"]
+strict = true
+warn_unreachable = true
+
+# scripts/ : vérifié (types des appels, retours, imports), sans exiger d'annoter chaque fonction.
+[[tool.mypy.overrides]]
+module = [
+    "config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking", "check_golden",
+    "build_golden_json", "rag_hybrid_poc", "evaluate_rag", "preview_chunks",
+]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+disallow_any_generics = false
+disallow_subclassing_any = false
+warn_return_any = false
+
+# Bibliothèques sans annotations de type ni paquet de stubs publié.
+[[tool.mypy.overrides]]
+module = ["rank_bm25", "ragas", "ragas.*", "openai"]
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 110
@@ -12,4 +57,4 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking", "check_golden", "build_golden_json", "rag_hybrid_poc", "evaluate_rag", "app"]
+known-first-party = ["config", "chunking", "pdf_loader", "ingest", "search_test", "benchmark_chunking", "check_golden", "build_golden_json", "rag_hybrid_poc", "evaluate_rag", "preview_chunks", "app"]

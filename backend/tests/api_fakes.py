@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 from fakes import FakeLLM, FakeRetriever, KeywordCrossEncoder, payload
+from fastapi import FastAPI
+from qdrant_client import QdrantClient
 
 from app.core.config import Settings
 from app.services.container import AppServices
@@ -63,14 +67,15 @@ class SlowLLM(FakeLLM):
             self.closed = True
 
 
-class FakeQdrant:
-    def __init__(self, points: int = 357, fail: bool = False) -> None:
-        self.points, self.fail = points, fail
-
-    def count(self, collection, exact=True):
-        if self.fail:
-            raise ConnectionError("Qdrant injoignable")
-        return SimpleNamespace(count=self.points)
+def qdrant_mock(points: int = 357, fail: bool = False) -> MagicMock:
+    """QdrantClient simulé. MagicMock et non AsyncMock : le backend utilise le client SYNCHRONE
+    (appelé via asyncio.to_thread) ; un AsyncMock renverrait des coroutines jamais attendues."""
+    client = MagicMock(spec=QdrantClient)
+    if fail:
+        client.count.side_effect = ConnectionError("Qdrant injoignable")
+    else:
+        client.count.return_value = SimpleNamespace(count=points)
+    return client
 
 
 class FakeDBEngine:
@@ -118,10 +123,25 @@ def make_services(llm=None, *, with_db=True, qdrant=None, db_engine=None, rag_ca
         else FakeLLM(text="Contre-indiqué au 3e trimestre [1].", tokens=("Contre-", "indiqué [1].")),
         final_top_k=5,
     )
-    services = AppServices(settings=settings, rag=rag, qdrant=qdrant or FakeQdrant())
+    services = AppServices(settings=settings, rag=rag, qdrant=qdrant or qdrant_mock())
     if with_db:
         session = mock_session()
         services.sessionmaker = MagicMock(return_value=session)
         services.session = session  # type: ignore[attr-defined]
         services.db_engine = db_engine or FakeDBEngine()
     return services
+
+
+def client_for(app: FastAPI) -> httpx.AsyncClient:
+    """Client HTTP relié à l'application par ASGITransport : ni serveur, ni réseau, ni lifespan."""
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+def parse_sse(body: str) -> list[dict]:
+    """Paquets SSE « data: <json> » séparés par une ligne vide (les commentaires « : ping » sont ignorés)."""
+    events = []
+    for packet in body.replace("\r\n", "\n").split("\n\n"):
+        data = [line[len("data: ") :] for line in packet.split("\n") if line.startswith("data: ")]
+        if data:
+            events.append(json.loads("\n".join(data)))
+    return events

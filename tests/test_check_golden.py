@@ -171,10 +171,33 @@ def raw_dir(tmp_path: Path) -> Path:
     return raw
 
 
+PAGES = [
+    [("text", "4.2. Posologie et mode d'administration\nAdulte : 1 comprime toutes les 6 heures.")],
+    [("text", "4.3. Contre-indications\nInsuffisance hepatique severe et hypersensibilite.")],
+]
+
+
+def fake_chunker(raw: Path) -> list[dict]:
+    """chunk_pdfs sans PyMuPDF (détection de tableaux lente) : chaque PDF donne les pages PAGES."""
+    return chunk_pdfs(raw, extractor=lambda _pdf: PAGES)
+
+
 def test_chunk_pdfs_reads_rubriques_and_pages(raw_dir: Path):
+    docs = index_documents(fake_chunker(raw_dir))
+    assert docs == {"paracetamol_rcp": {"4.2": {1}, "4.3": {2}}}
+
+
+@pytest.mark.slow
+def test_chunk_pdfs_with_pymupdf(raw_dir: Path):
     docs = index_documents(chunk_pdfs(raw_dir))
     assert docs["paracetamol_rcp"]["4.2"] == {1}
     assert docs["paracetamol_rcp"]["4.3"] == {2}
+
+
+@pytest.mark.slow
+def test_real_golden_dataset_matches_real_pdfs(capsys):
+    """Le Golden Dataset du dépôt contre les vrais PDF de data/raw (environ 1 min 20)."""
+    assert main(["data/golden/golden_dataset.jsonl", "--raw-dir", "data/raw"]) == 0, capsys.readouterr().out
 
 
 def _write(path: Path, *items: dict) -> Path:
@@ -187,7 +210,7 @@ def test_main_ok(raw_dir: Path, tmp_path: Path, capsys):
         tmp_path / "golden.jsonl",
         _item(expected=[{"doc_id": "paracetamol_rcp", "rubrique_num": "4.3"}], page=2),
     )
-    assert main([str(golden), "--raw-dir", str(raw_dir)]) == 0
+    assert main([str(golden), "--raw-dir", str(raw_dir)], chunker=fake_chunker) == 0
     assert "OK : aucune erreur." in capsys.readouterr().out
 
 
@@ -196,7 +219,7 @@ def test_main_returns_1_on_error(raw_dir: Path, tmp_path: Path, capsys):
         tmp_path / "golden.jsonl",
         _item(expected=[{"doc_id": "paracetamol_rcp", "rubrique_num": "4.6"}], page=1),
     )
-    assert main([str(golden), "--raw-dir", str(raw_dir)]) == 1
+    assert main([str(golden), "--raw-dir", str(raw_dir)], chunker=fake_chunker) == 1
     assert "rubrique 4.6 absente de paracetamol_rcp" in capsys.readouterr().out
 
 

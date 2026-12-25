@@ -46,9 +46,7 @@ def test_quantities_are_not_taken_for_headings():
 
 
 def test_long_table_is_split_with_header_repeated():
-    table = "| Poids | Dose |\n|---|---|\n" + "\n".join(
-        f"| {k} kg | {k * 15} mg |" for k in range(10, 40)
-    )
+    table = "| Poids | Dose |\n|---|---|\n" + "\n".join(f"| {k} kg | {k * 15} mg |" for k in range(10, 40))
     pieces = split_table(table, max_len=120)
     assert len(pieces) > 1
     assert all(p.startswith("| Poids | Dose |\n|---|---|") for p in pieces)

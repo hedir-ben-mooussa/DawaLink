@@ -26,7 +26,7 @@ async def create_tables(engine: AsyncEngine) -> None:
 
 def get_sessionmaker(request: Request) -> async_sessionmaker[AsyncSession]:
     """Dépendance : fabrique de sessions (le streaming SSE ouvre sa propre session)."""
-    maker = getattr(request.app.state.services, "sessionmaker", None)
+    maker: async_sessionmaker[AsyncSession] | None = getattr(request.app.state.services, "sessionmaker", None)
     if maker is None:
         raise HTTPException(status_code=503, detail="Base de données indisponible.")
     return maker

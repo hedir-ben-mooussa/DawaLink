@@ -14,7 +14,6 @@ EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME", "BAAI/bge-m3")
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1024"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "128"))
 RAW_DATA_DIR = os.getenv("RAW_DATA_DIR", "data/raw")
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 
 
 def utf8_console() -> None:

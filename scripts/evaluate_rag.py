@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 import statistics
 import sys
@@ -213,7 +214,7 @@ async def ragas_scores(
     errors: dict[str, str] = {}
     for name, metric in metrics.items():
         try:
-            result = await with_retries(lambda m=metric, n=name: m.ascore(**inputs[n]), log=log)
+            result = await with_retries(functools.partial(metric.ascore, **inputs[name]), log=log)
             scores[name] = float(result.value)
         except Exception as exc:  # une métrique en échec ne bloque pas les autres
             scores[name] = None
@@ -266,7 +267,7 @@ def evaluate_retrieval(
     engine: RAGEngine, questions: Sequence[GoldenQuestion], log
 ) -> tuple[list[dict], dict]:
     engine.trace("échauffement", None)  # premier appel : chargement paresseux, exclu des mesures
-    rows = []
+    rows: list[dict[str, Any]] = []
     for q in questions:
         trace = engine.trace(q.question, q.medicament)
         lists = mode_lists(trace)
@@ -296,7 +297,7 @@ def evaluate_retrieval(
 async def generate_all(
     engine: RAGEngine, questions: Sequence[GoldenQuestion], pause: float, log
 ) -> list[dict]:
-    samples = []
+    samples: list[dict[str, Any]] = []
     for q in questions:
 
         async def run(q: GoldenQuestion = q) -> RAGAnswer:
@@ -373,7 +374,10 @@ async def evaluate(engine: RAGEngine, settings: Settings, questions: Sequence[Go
         return report
 
     log(f"Ragas : {len(ok)} réponses, juge {cfg.judge_model or settings.llm_model}")
-    metrics = build_ragas_metrics(settings, engine.retriever.embedder, cfg.judge_model or settings.llm_model)
+    embedder = getattr(engine.retriever, "embedder", None)
+    if embedder is None:
+        raise RuntimeError("Ragas : le retriever du moteur n'expose pas de modèle d'embeddings")
+    metrics = build_ragas_metrics(settings, embedder, cfg.judge_model or settings.llm_model)
     for sample in ok:
         log(f"  {sample['id']}")
         sample["ragas"] = await ragas_scores(metrics, sample, cfg.pause, log)

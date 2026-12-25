@@ -47,7 +47,7 @@ async def availability(
     except ValidationError as exc:  # schéma de db/init différent de l'attendu
         raise HTTPException(status_code=500, detail="Données de stock invalides.") from exc
     return AvailabilityDTO(
-        medicament=name,  # type: ignore[arg-type]
+        medicament=name,
         ville=ville,
         pharmacies=pharmacies,
         en_stock=sum(p.disponible for p in pharmacies),

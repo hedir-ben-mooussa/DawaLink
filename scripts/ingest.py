@@ -77,7 +77,10 @@ class SentenceTransformerEmbedder:
 
         self.model = SentenceTransformer(model_name)
         self.tokenizer = self.model.tokenizer
-        self.dimension = int(self.model.get_embedding_dimension())
+        dimension = self.model.get_embedding_dimension()
+        if dimension is None:
+            raise ValueError(f"{model_name} : dimension des embeddings inconnue")
+        self.dimension = int(dimension)
         self.batch_size = batch_size
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:

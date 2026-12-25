@@ -70,24 +70,21 @@ class QueryRequest(BaseModel):
     )
 
 
+CITATION_EXAMPLE: dict[str, Any] = {
+    "index": 1,
+    "doc_id": "ibuprofene_rcp",
+    "source": "ibuprofene_rcp.pdf",
+    "medicament": "ibuprofene",
+    "category": "rcp",
+    "rubrique": "4.6 Fertilité, grossesse et allaitement",
+    "page": 12,
+    "content": "Grossesse — A partir du début du 6ème mois de grossesse…",
+    "rerank_score": 0.93,
+}
+
+
 class CitationDTO(BaseModel):
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {
-                    "index": 1,
-                    "doc_id": "ibuprofene_rcp",
-                    "source": "ibuprofene_rcp.pdf",
-                    "medicament": "ibuprofene",
-                    "category": "rcp",
-                    "rubrique": "4.6 Fertilité, grossesse et allaitement",
-                    "page": 12,
-                    "content": "Grossesse — A partir du début du 6ème mois de grossesse…",
-                    "rerank_score": 0.93,
-                }
-            ]
-        }
-    )
+    model_config = ConfigDict(json_schema_extra={"examples": [CITATION_EXAMPLE]})
 
     index: int = Field(ge=1, description="Numéro de l'extrait, cité [index] dans la réponse.")
     doc_id: str = Field(description="Document : <medicament>_<rcp|notice>.")
@@ -128,7 +125,7 @@ class StreamChunkDTO(BaseModel):
                 {"type": "status", "message": "Recherche hybride..."},
                 {
                     "type": "sources",
-                    "citations": [CitationDTO.model_config["json_schema_extra"]["examples"][0]],
+                    "citations": [CITATION_EXAMPLE],
                 },
                 {"type": "token", "content": "Non, à partir du 6e mois"},
                 {

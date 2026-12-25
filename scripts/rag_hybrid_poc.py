@@ -93,7 +93,7 @@ def main(argv: Sequence[str] | None = None, log: Callable[[str], None] = print) 
         if golden is None:
             log(f"Question {args.id} absente de {args.golden}")
             return 1
-    question = args.question or golden.question  # type: ignore[union-attr]
+    question: str = args.question or (golden.question if golden else "")
     medicament = args.medicament or (golden.medicament if golden else None)
     expected = golden.expected if golden else None
 
