@@ -1,0 +1,51 @@
+# Contexte de build = racine du dépôt (Dockerfile.backend et Dockerfile.frontend).
+# Les Dockerfiles ne copient que backend/app, backend/requirements.txt et frontend/ :
+# tout le reste est exclu pour un contexte léger et sans secret.
+
+# Git, CI, éditeurs
+.git
+.github
+.vscode
+.idea
+**/Thumbs.db
+**/.DS_Store
+
+# Secrets et configuration locale
+.env
+**/.env
+**/.env.*
+!.env.example
+
+# Environnements Python et caches
+.venv*
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+.coverage
+.coverage.*
+htmlcov
+coverage.xml
+
+# Node / Next.js
+**/node_modules
+**/.next
+**/out
+**/*.tsbuildinfo
+**/npm-debug.log*
+
+# Données volumineuses ou générées
+data/raw
+data/processed
+qdrant_storage
+
+# Documentation et tests (inutiles dans les images)
+docs
+tests
+backend/tests
+backend/api_tests.http
+
+# Les Dockerfiles eux-mêmes
+Dockerfile*
+.dockerignore

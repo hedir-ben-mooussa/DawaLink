@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+# Image du frontend DawaLink (Next.js, sortie standalone).
+#
+#   docker build -f Dockerfile.frontend --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 \
+#     -t dawalink-frontend .
+#
+# Requiert `output: "standalone"` dans frontend/next.config.ts.
+# NEXT_PUBLIC_API_URL est figé dans le JavaScript au build : c'est l'URL du backend vue par le
+# NAVIGATEUR (pas un nom de service Docker). Changer d'URL = reconstruire l'image.
+
+ARG NODE_VERSION=20
+
+# ---------- deps : dépendances exactes du package-lock ----------
+FROM node:${NODE_VERSION}-alpine AS deps
+WORKDIR /app
+RUN apk add --no-cache libc6-compat
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+# ---------- build ----------
+FROM node:${NODE_VERSION}-alpine AS build
+WORKDIR /app
+ARG NEXT_PUBLIC_API_URL=http://localhost:8000
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NEXT_TELEMETRY_DISABLED=1
+COPY --from=deps /app/node_modules ./node_modules
+COPY frontend/ ./
+RUN npm run build
+
+# ---------- runner : serveur standalone seul, sans node_modules complet ----------
+FROM node:${NODE_VERSION}-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000
+
+# Utilisateur non root dédié (UID fixe).
+RUN addgroup -S -g 10001 nextjs && adduser -S -u 10001 -G nextjs nextjs
+
+COPY --from=build --chown=nextjs:nextjs /app/.next/standalone ./
+COPY --from=build --chown=nextjs:nextjs /app/.next/static ./.next/static
+# frontend/public n'existe pas aujourd'hui. S'il est créé, ajouter :
+# COPY --from=build --chown=nextjs:nextjs /app/public ./public
+
+USER 10001:10001
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+
+CMD ["node", "server.js"]
