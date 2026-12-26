@@ -246,6 +246,47 @@ Détail sans reranker :
 - **Avec le reranker v2-m3, le TTFT dépasse 80 s** : c'est la raison du choix `RERANK_ENABLED=false`
   (§ 2 bis).
 
+### De bout en bout sur la stack prod (S7)
+
+Protocole :
+- `docker-compose.prod.yml` : Qdrant, PostgreSQL, backend et frontend en conteneurs, VM Docker de
+  8 processeurs et 3,7 Go de RAM ;
+- **échauffement de bge-m3 au démarrage** (8,6 s, payées avant que le service ne soit « prêt ») ;
+- Groq `gpt-oss-120b`, sans reranker ;
+- mêmes questions que la démo S4 (q001, q007, q025), 60 s de pause entre elles ;
+- temps mesurés côté client.
+
+| Question | Sources | **TTFT** | Total | Ordre SSE | Citations ⊆ sources | Raisonnement | Base |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| q001 (paracétamol) | 6,6 s | **7,6 s** | 7,8 s | ✓ | [1] ⊆ [1-5] ✓ | aucun | user + assistant `ok`, 5 citations ✓ |
+| q007 (ibuprofène) | 4,3 s | **5,1 s** | 5,2 s | ✓ | [1, 2] ✓ | aucun | ✓ |
+| q025 (metformine) | 3,8 s | **4,6 s** | 4,7 s | ✓ | [1] ✓ | aucun | ✓ |
+| Capture d'écran, ibuprofène et grossesse (deux passages) | 3,8 / 7,6 s | 4,7 / 8,7 s | 5,0 / 9,0 s | ✓ | ✓ | aucun | ✓ |
+
+Autres vérifications :
+- disponibilité en pharmacie : 200 pour les 5 médicaments ;
+- question vide : 422 ;
+- médicament inconnu : 422, sur le chat comme sur les stocks ;
+- `/health` : `ok`, 357 points, `llm` `openai/gpt-oss-120b`, `reranker` `null`.
+
+**TTFT avant et après l'échauffement** (même question, première après le démarrage) :
+
+| | Avant (S4, uvicorn sur l'hôte, sans échauffement) | Après (S7, stack prod, avec échauffement) |
+| --- | ---: | ---: |
+| q001, 1re question après le démarrage | 4,55 s (recherche 3,5 s) | 7,6 s (recherche 6,2 s) |
+| q007, 2e question | **14,7 s** (recherche 12,9 s) | **5,1 s** (recherche 4,1 s) |
+| q025 | 1,2 s (recherche 0,5 s) | 4,6 s (recherche 3,6 s) |
+
+- **L'échauffement fait son travail.** Les 8,6 s du premier passage de bge-m3 sont maintenant payées au
+  démarrage. Les grosses pointes de la démo S4 (12,9 s de recherche sur q007) disparaissent : les trois
+  questions suivent la même tendance.
+- **Le conteneur est plus lent que l'hôte**, de 3,6 à 6,2 s de recherche contre 0,5 à 0,7 s une fois
+  chaud. La VM Docker n'a que 3,7 Go de RAM, dont 1,75 Go pris par le backend, et torch y utilise
+  4 threads. La comparaison ne mesure donc pas que l'échauffement : l'environnement change aussi. Donner
+  plus de mémoire à Docker (`.wslconfig`) est la première chose à essayer.
+- La part de Groq (sources → premier token) reste de 0,7 à 1 s. **L'objectif de 800 ms n'est pas
+  atteint en prod sur ce poste.**
+
 ## 5. Analyse
 
 1. **Le retrieval hybride RRF reste le réglage servi par défaut** : Recall@1 90 %, Recall@5 96,7 %,

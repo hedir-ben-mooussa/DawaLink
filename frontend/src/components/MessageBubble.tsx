@@ -38,7 +38,12 @@ export const MessageBubble = memo(function MessageBubble({ message, onCite }: Pr
 
         {!waiting && (
           <div className="whitespace-pre-wrap leading-relaxed">
-            <MessageContent text={message.content} citations={message.citations} onCite={onCite} />
+            <MessageContent
+              text={message.content}
+              citations={message.citations}
+              onCite={onCite}
+              streaming={streaming}
+            />
             {streaming && <span className="typing-cursor" aria-hidden="true" />}
           </div>
         )}

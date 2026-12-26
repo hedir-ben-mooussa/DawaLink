@@ -5,8 +5,22 @@ export function confidenceLevel(score: number): { label: string; bar: string; te
   return { label: "faible", bar: "bg-red-500", text: "text-red-700" };
 }
 
-export function ConfidenceGauge({ score, label }: { score: number | null | undefined; label: string }) {
+interface Props {
+  score: number | null | undefined;
+  label: string;
+  /** Score absent pour une raison connue : texte affiché à la place de « — », avec une info-bulle. */
+  unavailable?: { text: string; tooltip: string };
+}
+
+export function ConfidenceGauge({ score, label, unavailable }: Props) {
   if (score == null) {
+    if (unavailable) {
+      return (
+        <span className="cursor-help text-sm text-slate-500 underline decoration-dotted underline-offset-2" title={unavailable.tooltip}>
+          {unavailable.text}
+        </span>
+      );
+    }
     return <span className="text-sm text-slate-400">—</span>;
   }
   const level = confidenceLevel(score);

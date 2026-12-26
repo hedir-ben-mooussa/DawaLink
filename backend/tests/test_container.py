@@ -130,3 +130,68 @@ def test_container_module_exposes_services_dataclass():
         ).bm25_chunks
         is None
     )
+
+
+# --------------------------------------------------------------------------- échauffement
+
+
+class CountingEmbedder:
+    def __init__(self, fail: Exception | None = None) -> None:
+        self.calls: list[list[str]] = []
+        self.fail = fail
+
+    def embed(self, texts):
+        if self.fail is not None:
+            raise self.fail
+        self.calls.append(list(texts))
+        return [[0.0, 1.0] for _ in texts]
+
+
+def test_warm_up_embeds_and_predicts_with_reranker():
+    from fakes import KeywordCrossEncoder
+
+    from app.services.reranker import Reranker
+
+    retriever = FakeRetriever([])
+    retriever.embedder = CountingEmbedder()
+    cross_encoder = KeywordCrossEncoder("posologie")
+    timings = container.warm_up(RAGEngine(retriever, Reranker(cross_encoder), None))
+    assert retriever.embedder.calls == [[container.WARMUP_TEXT]]
+    assert cross_encoder.pairs == [(container.WARMUP_TEXT, container.WARMUP_TEXT)]
+    assert set(timings) == {"embedding_ms", "reranker_ms"} and all(v >= 0 for v in timings.values())
+
+
+def test_warm_up_without_reranker_nor_embedder():
+    retriever = FakeRetriever([])
+    retriever.embedder = CountingEmbedder()
+    assert set(container.warm_up(RAGEngine(retriever, None, None))) == {"embedding_ms"}
+    assert container.warm_up(RAGEngine(FakeRetriever([]), None, None)) == {}
+
+
+async def test_load_services_warms_up_and_logs_duration(monkeypatch, caplog):
+    embedder = CountingEmbedder()
+
+    def engine_with_embedder(settings, with_llm):
+        retriever = FakeRetriever([])
+        retriever.client, retriever.bm25, retriever.embedder = "qdrant", [1], embedder
+        return RAGEngine(retriever, None, None)
+
+    monkeypatch.setattr(RAGEngine, "from_settings", staticmethod(engine_with_embedder))
+    with caplog.at_level(logging.INFO, logger="dawalink"):
+        await load_services(Settings(_env_file=None, database_url=None))
+    assert embedder.calls == [[container.WARMUP_TEXT]]
+    assert "Échauffement des modèles : embedding_ms" in caplog.text
+
+
+async def test_warm_up_failure_does_not_prevent_startup(monkeypatch, caplog):
+    def engine_failing(settings, with_llm):
+        retriever = FakeRetriever([])
+        retriever.client, retriever.bm25 = "qdrant", []
+        retriever.embedder = CountingEmbedder(fail=RuntimeError("mémoire insuffisante"))
+        return RAGEngine(retriever, None, None)
+
+    monkeypatch.setattr(RAGEngine, "from_settings", staticmethod(engine_failing))
+    with caplog.at_level(logging.WARNING, logger="dawalink"):
+        services = await load_services(Settings(_env_file=None, database_url=None))
+    assert services.rag is not None
+    assert "Échauffement des modèles impossible : RuntimeError: mémoire insuffisante" in caplog.text
