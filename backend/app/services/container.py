@@ -2,7 +2,9 @@
 
 - moteur RAG : bge-m3, index BM25 (scroll Qdrant), cross-encoder (si activé), client LLM (Groq/Mistral) ;
 - client Qdrant (synchrone, appelé via asyncio.to_thread) ;
-- moteur SQLAlchemy async + fabrique de sessions ; création des tables du backend.
+- moteur SQLAlchemy async + fabrique de sessions ; création des tables du backend ;
+- échauffement : un embedding bge-m3 (et une prédiction du reranker s'il est activé) sur une phrase
+  factice, pour que la première vraie question ne paie pas l'initialisation de torch.
 
 Les tests construisent un AppServices avec des faux composants et le passent à create_app().
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +23,8 @@ from app.core.config import Settings
 from app.services.rag_engine import RAGEngine
 
 logger = logging.getLogger("dawalink")
+
+WARMUP_TEXT = "Quelle est la posologie du paracétamol chez l'adulte ?"
 
 
 @dataclass
@@ -40,6 +45,37 @@ class AppServices:
         return len(bm25) if bm25 is not None else None
 
 
+def warm_up(rag: RAGEngine) -> dict[str, float]:
+    """Premier calcul de bge-m3 (et du reranker) sur une phrase factice ; durées en ms.
+
+    Fonction synchrone (calcul CPU), appelée via asyncio.to_thread.
+    """
+    timings: dict[str, float] = {}
+    embedder = getattr(rag.retriever, "embedder", None)
+    if embedder is not None:
+        started = time.perf_counter()
+        embedder.embed([WARMUP_TEXT])
+        timings["embedding_ms"] = 1000 * (time.perf_counter() - started)
+    model = getattr(rag.reranker, "model", None)
+    if model is not None:
+        started = time.perf_counter()
+        model.predict([(WARMUP_TEXT, WARMUP_TEXT)], show_progress_bar=False)
+        timings["reranker_ms"] = 1000 * (time.perf_counter() - started)
+    return timings
+
+
+async def warm_up_services(rag: RAGEngine) -> None:
+    """Échauffement journalisé ; une erreur n'empêche pas le démarrage."""
+    try:
+        timings = await asyncio.to_thread(warm_up, rag)
+    except Exception as exc:
+        logger.warning("Échauffement des modèles impossible : %s: %s", type(exc).__name__, exc)
+        return
+    if timings:
+        detail = ", ".join(f"{name} {ms:.0f} ms" for name, ms in timings.items())
+        logger.info("Échauffement des modèles : %s", detail)
+
+
 async def load_services(settings: Settings) -> AppServices:
     """Charge modèles, index et clients. Une erreur Qdrant ou modèle empêche le démarrage."""
     has_key = settings.llm_api_key is not None
@@ -53,6 +89,7 @@ async def load_services(settings: Settings) -> AppServices:
         settings.llm_provider,
     )
     rag = await asyncio.to_thread(RAGEngine.from_settings, settings, has_key)
+    await warm_up_services(rag)
     services = AppServices(settings=settings, rag=rag, qdrant=getattr(rag.retriever, "client", None))
     logger.info("BM25 : %s chunks de %s", services.bm25_chunks, settings.qdrant_collection_name)
 

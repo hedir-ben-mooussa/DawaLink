@@ -26,6 +26,8 @@ def test_system_prompt_rules():
     assert "[1]" in SYSTEM_PROMPT
     assert REFUSAL in SYSTEM_PROMPT
     assert DISCLAIMER in SYSTEM_PROMPT
+    # Mise en forme rendue par le frontend (MessageContent) : gras et listes à tirets seulement.
+    assert "Pas de titres ni de tableaux" in SYSTEM_PROMPT and "tirets" in SYSTEM_PROMPT
 
 
 def test_build_messages_numbers_citations_with_source():

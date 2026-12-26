@@ -38,7 +38,10 @@ export function PharmacyPanel({ medicament }: { medicament: Medicament | undefin
       </h2>
 
       {!medicament && (
-        <p className="mt-2 text-sm text-slate-500">Choisissez un médicament pour voir les stocks.</p>
+        <p className="mt-2 text-sm text-slate-500">
+          « Tous les médicaments » est sélectionné : choisissez un médicament dans la liste pour voir son
+          stock dans les pharmacies et les pharmacies de garde.
+        </p>
       )}
 
       {medicament && !current && (

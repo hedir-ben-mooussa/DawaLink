@@ -1,0 +1,117 @@
+# DawaLink — déploiement « prod » sur un poste : Qdrant, PostgreSQL, backend FastAPI, frontend Next.js.
+#
+#   docker compose stop                                         # libère les ports du compose de dev
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   → http://localhost:3000 (interface), http://localhost:8000/docs (API)
+#
+# Données : volumes EXISTANTS, partagés avec le compose de dev (external: true) : jamais recréés ni
+# supprimés par ce fichier. Ne pas faire tourner les deux composes en même temps (même base, mêmes
+# ports). Seuls 3000 et 8000 sont publiés : Qdrant et PostgreSQL restent sur le réseau interne.
+# Variables : .env (voir .env.example et docs/deploiement.md). Aucun secret n'est écrit ici.
+
+name: dawalink-prod
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: dawalink_prod_qdrant
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 && echo -e \"GET /healthz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && cat <&3 | grep -q \"200 OK\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  db:
+    image: postgres:16-alpine
+    container_name: dawalink_prod_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER manquant dans .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant dans .env}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB manquant dans .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Exécutés seulement sur une base vide (premier démarrage du volume), comme en dev.
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: dawalink-backend:prod
+    container_name: dawalink_prod_backend
+    restart: unless-stopped
+    env_file: .env
+    # environment l'emporte sur env_file : adresses du réseau interne et réglages de production.
+    environment:
+      QDRANT_HOST: qdrant
+      QDRANT_REST_PORT: "6333"
+      # Construite à partir des variables POSTGRES_* de .env (interpolation par Docker Compose).
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      LLM_PROVIDER: groq
+      RERANK_ENABLED: "false"
+      CORS_ORIGINS: '["http://localhost:3000"]'
+    volumes:
+      - models:/models   # cache Hugging Face (HF_HOME=/models) : bge-m3 n'est pas dans l'image
+    ports:
+      - "8000:8000"
+    networks:
+      - internal
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 300s   # chargement de bge-m3 sur CPU (et téléchargement au tout premier démarrage)
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        # URL du backend vue par le NAVIGATEUR (figée dans le JavaScript au build).
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    image: dawalink-frontend:prod
+    container_name: dawalink_prod_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    networks:
+      - internal
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  qdrant_data:
+    external: true
+    name: projets_qdrant_data
+  postgres_data:
+    external: true
+    name: projets_postgres_data
+  models:
+    external: true
+    name: dawalink_models
+
+networks:
+  internal:
+    driver: bridge

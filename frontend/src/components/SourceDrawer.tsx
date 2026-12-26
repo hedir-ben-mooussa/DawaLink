@@ -89,12 +89,14 @@ export function SourceDrawer({ citation, onClose }: Props) {
             <dt className="text-xs text-slate-500">Page</dt>
             <dd className="font-medium text-slate-800">{citation.page ?? "—"}</dd>
           </div>
-          <div>
-            <dt className="text-xs text-slate-500">Score du reranker</dt>
-            <dd>
-              <ConfidenceGauge score={citation.rerank_score} label="Score du reranker" />
-            </dd>
-          </div>
+          {citation.rerank_score != null && (
+            <div>
+              <dt className="text-xs text-slate-500">Score du reranker</dt>
+              <dd>
+                <ConfidenceGauge score={citation.rerank_score} label="Score du reranker" />
+              </dd>
+            </div>
+          )}
         </dl>
 
         <div className="flex-1 overflow-y-auto px-5 py-4">

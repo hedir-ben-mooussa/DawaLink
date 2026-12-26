@@ -4,10 +4,21 @@ import type { ChatMessage } from "@/lib/types";
 import { ConfidenceGauge } from "./ConfidenceGauge";
 import { Spinner } from "./Spinner";
 
+const RERANKER_OFF = {
+  text: "Non disponible (reranker désactivé)",
+  tooltip:
+    "La confiance est le score moyen du reranker (cross-encoder) sur les sources de la réponse. " +
+    "Le reranker est désactivé sur ce serveur (RERANK_ENABLED=false) : trop lent sur CPU. " +
+    "Les sources viennent de la recherche hybride (bge-m3 + BM25).",
+};
+
 /** Indicateurs de la dernière réponse : TTFT, latence totale, confiance (score moyen du reranker). */
 export function AnalyticsBar({ message }: { message: ChatMessage | undefined }) {
   const metrics = message?.metrics;
   const streaming = message?.status === "streaming";
+  // Sources reçues sans aucun score : le serveur n'a pas de reranker.
+  const rerankerOff =
+    !!message && message.citations.length > 0 && message.citations.every((c) => c.rerank_score == null);
 
   return (
     <section
@@ -22,9 +33,13 @@ export function AnalyticsBar({ message }: { message: ChatMessage | undefined }) 
       />
       <div className="flex flex-col">
         <span className="text-[11px] uppercase tracking-wide text-slate-500">
-          Confiance (score moyen du reranker)
+          {rerankerOff ? "Confiance" : "Confiance (score moyen du reranker)"}
         </span>
-        <ConfidenceGauge score={metrics?.meanScore} label="Confiance moyenne" />
+        <ConfidenceGauge
+          score={metrics?.meanScore}
+          label="Confiance moyenne"
+          unavailable={rerankerOff ? RERANKER_OFF : undefined}
+        />
       </div>
       {metrics?.measuredByClient && (
         <span className="text-xs text-amber-700">Réponse incomplète : durées mesurées dans le navigateur.</span>

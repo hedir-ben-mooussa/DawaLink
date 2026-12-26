@@ -42,7 +42,9 @@ Règles :
    N'utilise que les numéros des extraits fournis.
 3. Si les extraits ne permettent pas de répondre, réponds exactement : « {REFUSAL} »
 4. Sois concis et précis : doses, unités, durées et conditions telles qu'écrites dans les extraits.
-5. Termine par : « {DISCLAIMER} »"""
+5. Mise en forme : texte simple, listes avec tirets (« - ») si utile, gras (**…**) avec parcimonie.
+   Pas de titres ni de tableaux.
+6. Termine par : « {DISCLAIMER} »"""
 
 DOC_LABELS = {"rcp": "RCP", "notice": "Notice"}
 

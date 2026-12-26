@@ -122,11 +122,16 @@ Le backend doit autoriser l'origine du frontend (`CORS_ORIGINS`, défaut `["http
   rendu par intervalle, pas un par token, et seule la bulle en cours est re-rendue.
 - **Stop** : coupe la connexion tout de suite (`AbortController`) ; le serveur arrête la génération et
   enregistre la réponse partielle (statut `interrupted`). Pas de reconnexion automatique.
-- **Citations** : les références `[1]`…`[5]` de la réponse deviennent des pastilles cliquables qui ouvrent
-  le volet *SourceDrawer* : texte complet de l'extrait, document (RCP / notice), rubrique, page, score
-  du reranker.
+- **Mise en forme** : le gras (`**…**`) et les listes à tirets ou numérotées de la réponse sont rendus
+  par `MessageContent`, en éléments React, sans HTML brut. Pendant le streaming, un `**` pas encore
+  fermé n'est pas affiché.
+- **Citations** : les références `[1]`…`[5]` de la réponse deviennent des pastilles cliquables, qui
+  restent collées à leur ponctuation. Elles ouvrent le volet *SourceDrawer* : texte complet de
+  l'extrait, document (RCP / notice), rubrique, page, et score du reranker s'il est activé.
 - **Indicateurs** (*AnalyticsBar*) : délai du premier token (TTFT), latence totale (dont recherche +
-  reranking), jauge de confiance = score moyen du reranker sur les sources de la réponse. Pour une
+  reranking), jauge de confiance = score moyen du reranker sur les sources de la réponse. Sans
+  reranker (`RERANK_ENABLED=false`), elle affiche « Non disponible (reranker désactivé) », avec une
+  info-bulle explicative. Pour une
   réponse arrêtée, les durées sont mesurées dans le navigateur.
 - **Médicament** : filtre la recherche (5 médicaments du corpus ou « tous ») et affiche la
   disponibilité en pharmacie (`/api/v1/pharmacies/availability`).
@@ -138,6 +143,21 @@ Le backend doit autoriser l'origine du frontend (`CORS_ORIGINS`, défaut `["http
 | Réponse en cours de streaming | Source ouverte (SourceDrawer) | Indicateurs |
 | --- | --- | --- |
 | ![Réponse en cours](docs/screenshots/streaming.png) | ![SourceDrawer](docs/screenshots/source-drawer.png) | ![Indicateurs](docs/screenshots/analytics.png) |
+
+## Déploiement (S7)
+
+`docker-compose.prod.yml` lance toute l'application : Qdrant, PostgreSQL, backend et frontend. Seuls
+les ports 3000 (interface) et 8000 (API) sont publiés. Le compose réutilise les volumes existants
+(collection Qdrant, base, cache des modèles) sans jamais les supprimer.
+
+```bash
+docker compose stop                                        # arrête le compose de dev (pas « down -v »)
+docker compose -f docker-compose.prod.yml up -d --build    # → http://localhost:3000
+docker compose -f docker-compose.prod.yml stop && docker compose start   # retour au dev
+```
+
+Prérequis, variables de `.env`, mesures, dépannage (ports occupés, quota Groq 429, clé absente,
+`LLM_PROVIDER=mistral` → 402, premier démarrage lent) et limites : `docs/deploiement.md`.
 
 ## CI & Docker
 

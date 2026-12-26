@@ -8,6 +8,13 @@ par défaut) ou de Mistral, le frontend reçoit les mêmes routes, les mêmes é
 champs. Les tokens de raisonnement des modèles gpt-oss ou qwen ne sont **jamais** envoyés au
 frontend : seuls les tokens de la réponse finale arrivent dans les événements `token`.
 
+**Mise en forme des réponses (S7).** Le prompt demande du texte simple, avec des listes à tirets
+(`- `) si utile et du gras (`**…**`) avec parcimonie, sans titres ni tableaux. Le contenu des
+événements `token` peut donc contenir ce Markdown minimal. Le frontend le rend (gras, listes à puces
+ou numérotées, paragraphes) sans HTML brut. Un `**` coupé entre deux tokens est géré pendant le
+streaming. Les citations se présentent sous la forme `[n]`, `[n, m]` ou `[n][m]` ; le backend convertit
+les `【n】` de gpt-oss en `[n]`.
+
 ## Routes
 
 | Méthode | Route | Rôle | Codes |
@@ -68,7 +75,7 @@ remplace la suite, et c'est toujours le dernier événement.
 | `refused` | boolean | `true` : refus standard (« Je ne trouve pas cette information dans les documents fournis. ») |
 
 Le frontend doit accepter l'absence de `confidence` et de `rerank_score`. `useChatStream` le fait déjà
-(`event.confidence ?? null`) ; la jauge n'affiche alors aucune valeur.
+(`event.confidence ?? null`). La jauge affiche alors « Non disponible (reranker désactivé) », et le volet des sources n'affiche pas de score.
 
 ### `CitationDTO`
 
